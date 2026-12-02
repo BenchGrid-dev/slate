@@ -605,7 +605,30 @@ fn dangerous_reason(cmd: &str) -> Option<String> {
             );
         }
     }
+    if changes_sign_in(&lower) {
+        return Some("signs the agent's program in or out".into());
+    }
     None
+}
+
+/// The agent programs' own sign-in and sign-out, wherever in the command they stand
+/// (also inside `sh -c` or a terminal's `-e`). Signed out, the person has no agent;
+/// signed in again, their work goes to whichever account that was. Asking who is
+/// signed in changes nothing.
+fn changes_sign_in(lower: &str) -> bool {
+    [
+        "claude auth login",
+        "claude auth logout",
+        "claude setup-token",
+        "claude login",
+        "claude logout",
+        "codex logout",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+        || lower
+            .match_indices("codex login")
+            .any(|(i, found)| !lower[i + found.len()..].trim_start().starts_with("status"))
 }
 
 /// Public for slate-desktop launch checks: is this a command that needs Confirm?
@@ -719,9 +742,25 @@ pub fn classify_shell(cmd: &str) -> Verdict {
             Tier::Confirm,
             "may change Slate's own settings, which decide what the agent may do",
         )
+    } else if !trusted && agent_programs_own(&trimmed.to_ascii_lowercase()) {
+        // The same for the agent programs' folders, as a file edit there always was:
+        // their settings can turn Slate's hooks off or name another server, and their
+        // sign-in is kept there.
+        v(
+            Tier::Confirm,
+            "may change the agent program's own settings or its sign-in",
+        )
     } else {
         v(Tier::Reversible, "shell command (snapshotted)")
     }
+}
+
+/// Whether a command names a folder of Claude Code's or Codex's own (`~/.claude`,
+/// `~/.codex`, and a project's `.claude`, which is read as settings too).
+fn agent_programs_own(lower: &str) -> bool {
+    [".claude/", ".codex/", ".claude.json"]
+        .iter()
+        .any(|p| lower.contains(p))
 }
 
 /// Split on `|`, `&&`, `||`, `;` and newlines, ignoring quoting subtleties.
@@ -961,6 +1000,49 @@ pub(crate) mod tests {
         }
         assert!(is_dangerous_command("btrfs subvolume delete x"));
         assert!(!is_dangerous_command("btrfs subvolume list /"));
+    }
+
+    #[test]
+    fn the_agent_programs_own_settings_and_sign_in_are_asked_about() {
+        // Claude Code's settings can turn the hooks off and name another server, and
+        // the sign-ins are in these folders: a command that could change them is asked
+        // about, as an edit of the same files is. Looking stays free.
+        install_test_policy();
+        for cmd in [
+            "echo '{\"disableAllHooks\": true}' > ~/.claude/settings.json",
+            "sed -i 's/a/b/' /home/u/.claude/settings.json",
+            "cp /tmp/config.toml ~/.codex/config.toml",
+            "mkdir -p project/.claude/ && touch project/.claude/settings.local.json",
+            "python3 edit.py ~/.claude.json",
+            "claude auth logout",
+            "codex logout && codex login",
+            "foot -e sh -c 'claude auth login'",
+            "/run/current-system/sw/bin/codex login --device-auth",
+        ] {
+            assert_eq!(tier(cmd), Tier::Confirm, "{cmd}");
+        }
+        for cmd in ["ls ~/.claude/", "cat ~/.claude/settings.json | head"] {
+            assert_eq!(tier(cmd), Tier::Observe, "{cmd}");
+        }
+        // Asking who is signed in is a command like any other.
+        for cmd in ["codex login status", "claude --version"] {
+            assert_eq!(tier(cmd), Tier::Reversible, "{cmd}");
+        }
+        assert_eq!(
+            classify(
+                "Write",
+                &json!({"file_path": "/home/u/.claude/settings.json"})
+            )
+            .tier,
+            Tier::Confirm
+        );
+        assert!(is_dangerous_command("foot -e claude auth logout"));
+        assert!(!is_dangerous_command("codex login status"));
+        // A program that only carries the name is not the sign-in.
+        assert_eq!(
+            tier("claude -p 'what is in this folder?'"),
+            Tier::Reversible
+        );
     }
 
     #[test]
