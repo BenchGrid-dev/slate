@@ -4,6 +4,28 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-01
+
+The third milestone: SlateOS updates itself. An installed system finds a new release, installs it while you work and starts it on trial at the next restart, and the version before comes back by itself when the new one does not start. Codex now works under the same approvals, audit log and undo as Claude Code, the settings that lower a guard ask for your password, and the image is a download that no longer carries Claude Code.
+
+Upgrading from 0.2:
+
+- A system installed from a 0.2 image has no updater, so it moves to 0.3.0 by hand, this once; later releases arrive in Settings, Software Update. Put the new source in place of the old one, turn software update on in the configuration (the 0.2 installer did not write that line), and build:
+
+  ```
+  sudo sh -c 'cd /etc/slateos && curl -L https://github.com/BenchGrid-dev/slate/releases/download/v0.3.0/slateos-0.3.0-source.tar.gz | tar xz && mv slate slate-0.2 && mv slateos-0.3.0 slate'
+  sudo sed -i 's|^\( *\)settingsFile = ./settings.json;|&\n\1update.enable = true;|' /etc/slateos/configuration.nix
+  sudo slateos-rebuild switch
+  ```
+
+  The second command adds `update.enable = true;` inside `services.slate = { … };` (write it there yourself if your configuration has no `settingsFile` line). The build compiles Slate on your computer, about a quarter of an hour with a network; from 0.3.0 on, an update copies it from SlateOS's binary cache. Restart afterwards. `slate-0.2` can be deleted once 0.3.0 runs.
+- Bypass approvals by default, Keep Codex in its sandbox and Lock the screen after are back at their defaults (approvals asked, Codex in its sandbox, the lock after ten minutes): they are the system's choices now, and what `slash.toml` and `idle.json` said about them is no longer read on SlateOS. Choose again in Settings, with your password.
+- The first start removes the snapshots that piled up, down to the newest 30, and the disk space they held comes back. For that, the filesystem that holds the homes is mounted with `user_subvol_rm_allowed` at every start; `services.slate.snapshotRemoval = false` leaves the mount alone.
+- An upgraded system keeps Claude Code. `sudo slateos-settings set agents all` adds Codex, which now runs under Slate's approvals (`/etc/codex/hooks.json`, written by the module).
+- On a NixOS of your own that uses the module from a flake, software update stays off (`services.slate.update.enable`): update the flake input as before.
+
+Changes since 0.2.2:
+
 - **Software update.** A system the installer set up finds newer SlateOS releases, installs them while you work and starts them at the next restart: Settings, Software Update, or `slateos-update`. It checks once a day and says when there is a new version; downloading unasked is a choice in Settings, restarting unasked is not offered. A release now fixes the whole system: its flake lock names the nixpkgs revision it was tested on, and the installed system is built against that revision, by the updater and by `slateos-rebuild`, instead of against a channel. The release is named by a manifest signed with SlateOS's release key (Ed25519), which installed systems check before they read it, and the source archive is checked against the manifest. A new version is started once, on trial (systemd-boot's entry for one start): it becomes the default when the system has finished starting and the desktop session stays up, and if the old version starts instead, the new one did not come up and is removed, with the source, the boot menu and the generations as they were. An installation can be taken back before the restart, and the version before can be gone back to afterwards. `services.slate.update` has the options (the installer's configuration turns it on); docs/software-update.md describes it, docs/decisions/0009 says why it is built this way. The image test now also updates the installed system in its virtual machine: to a release made on the spot, first with a boot entry that cannot start, then for good, then back.
 - **The image no longer contains Claude Code; every computer downloads the agent's programs.** Claude Code is Anthropic's and not SlateOS's to hand on, and from this release the image is a public download. The image now names the agent programs (Claude Code and Codex, in the versions the release was tested with) and holds neither. An installation with a network downloads both to the disk, Claude Code from Anthropic's server and Codex from the NixOS package cache; without a network, or when a download breaks off, SlateOS is installed without them instead of failing, and the welcome at the first login offers the download. A sign-in in the installer first brings its program into the live session (**Download**, then **Sign In**), and the installation copies it from there. On an installed system `sudo slateos-settings set agents all` does it from a terminal, and Settings, AI shows which programs are installed. The Release and Image workflows fail when an image holds a program it names. docs/agent-connection.md describes it, docs/decisions/0010 says why.
 - **The agent's step can be skipped, with a warning.** Continue still waits for a connection. Skip, in the installer and in the welcome, first says what a SlateOS without an agent is (a desktop that does not answer); the welcome comes back at every login until the agent works, and Settings, AI names what is missing in its first row.
@@ -18,6 +40,15 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 - slash says what to do when the agent's program is not installed ("Claude Code is not installed … Settings, AI downloads it") instead of "No such file or directory".
 - `slateos-rebuild` does not switch while an update waits for its restart: what it built would be the new release, and the default, past the trial.
 - The system's generations and what only they need are collected after 30 days (`nix.gc`, a default where software update is on), and the boot menu keeps the newest eight.
+
+Known limitations, where they differ from 0.2.2's:
+
+- Software update has run from end to end in a virtual machine on x86_64 (the image test: an installation, a new version that does not start and is taken back, one that starts, the way back), with a release made on the spot. 0.3.0 is the first release an installed system can update from, so the first update anyone receives will be the one to 0.3.1. It has not run on ARM or on real hardware.
+- The trial start needs firmware that keeps the boot loader's variables, as computers and most virtual machines do. Elsewhere a new version is the default at once, and the older entry in the boot menu is the way back.
+- The move from 0.2 was made on the development system, which takes the module from its own configuration: the build, the snapshots removed at the first start, the guards' new place. For a system installed from a 0.2 image the commands above were checked by evaluation (the configuration of a 0.2.2 installation, after them, describes the very system a new 0.3.0 installation builds) and have not been run on one.
+- The password guards the settings, not everything: a program that runs as you can still stop the idle timer or talk to slated directly, and the agent's connection (which service, which sign-in) lies in files of yours, where a change is asked about and not locked. Giving the agent an identity of its own is what closes this, and it is still to come.
+- Codex's approvals were tried with the real Codex in the terminal; the approval card of the Slate prompt has not been tried with Codex. Skills are not installed for Codex.
+- The image comes in two parts that have to be joined (a release file may not be larger than 2 GiB); the release notes say how.
 
 ## 0.2.2 — 2026-11-12
 

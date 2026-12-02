@@ -33,7 +33,7 @@ The central idea is simple: **an agent should have its own place on your desktop
 
 The repository contains both the Slate runtime and the SlateOS desktop configuration. You can start with the conversational shell or deploy the integrated desktop.
 
-> **Project status:** Pre-alpha · current version **0.2.2**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64), not yet on real hardware. See [project status](#project-status) for current boundaries.
+> **Project status:** Pre-alpha · current version **0.3.0**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64), not yet on real hardware. See [project status](#project-status) for current boundaries.
 
 ## Why SlateOS
 
@@ -102,7 +102,9 @@ For backend options and shell behavior, see the [slash reference](crates/slash/R
 
 ### Run the SlateOS desktop
 
-The integrated desktop is distributed as a **NixOS flake module**, with package outputs for `x86_64-linux` and `aarch64-linux`. Use an existing NixOS machine or VM.
+To install SlateOS on an empty disk or in a virtual machine, download the image attached to the [latest release](https://github.com/BenchGrid-dev/slate/releases/latest) (two parts; the release notes say how to join them), start from it and choose **Install SlateOS**. An installed system then updates itself.
+
+The integrated desktop is also distributed as a **NixOS flake module**, with package outputs for `x86_64-linux` and `aarch64-linux`, for an existing NixOS machine or VM.
 
 Add the Slate input to your system's existing `flake.nix`:
 
@@ -200,7 +202,7 @@ The current development baseline is **NixOS 26.05 with sway 1.12**. The reposito
 | Agent interface | Claude Code and Codex adapters; a Claude subscription or an API key of your own (OpenAI or Anthropic format); terminal and desktop prompt; session resume within a running shell. | Conversation history across prompt sessions. |
 | Desktop control | Dedicated agent seat with its own background screen, accessibility-tree elements and actions (AT-SPI2), per-window capture, Unicode input, focus verification, window arrangement, and user-seat fallback. | Ghost cursor, compositor seat filtering, broader app coverage (Qt). |
 | Task controls | Approval broker and tool audit for Claude Code and Codex, task records, memories, btrfs snapshots, scoped undo, and consented root (sudo and polkit ask the person through a dialog). | Agent identity isolation. |
-| Distribution | NixOS module, desktop profile, application suite, settings app, SlateOS system commands, live/installer image (`nix build .#iso`) with a graphical installer and `slateos-install`, agent setup and a tutorial at installation and first login, software update with a trial start and a way back. | Image testing on real hardware, a downloadable image, a binary cache for updates. |
+| Distribution | NixOS module, desktop profile, application suite, settings app, SlateOS system commands, live/installer image (attached to each [release](https://github.com/BenchGrid-dev/slate/releases/latest), or `nix build .#iso`) with a graphical installer and `slateos-install`, agent setup and a tutorial at installation and first login, software update with a trial start and a way back, from a binary cache. | Image testing on real hardware. |
 
 **Application compatibility matters.** The agent seat has been verified with foot, Firefox, GTK3 (Thunar), and GTK4/libadwaita applications when the seat exists before the application starts. Electron and Chromium applications bind a single seat: the agent's when it opens them in the background, yours otherwise, where element actions or the user-seat fallback remain. Flatpak applications behave as their toolkit does. Applications without an accessibility tree (WeChat) are driven through screenshots and the pointer. Qt is untested. The current desktop integration targets sway and its required Wayland protocols; it is not a drop-in GNOME, KDE, or X11 integration.
 

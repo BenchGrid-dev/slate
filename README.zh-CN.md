@@ -33,7 +33,7 @@
 
 本仓库同时包含 Slate 运行时与 SlateOS 桌面配置。你可以先体验对话式 shell，也可以部署完整桌面。
 
-> **项目状态：** Pre-alpha · 当前版本 **0.2.2**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，尚未在真机上验证。当前能力边界见[项目状态](#项目状态)。
+> **项目状态：** Pre-alpha · 当前版本 **0.3.0**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，尚未在真机上验证。当前能力边界见[项目状态](#项目状态)。
 
 ## 为什么是 SlateOS
 
@@ -102,7 +102,9 @@ cargo build --workspace
 
 ### 部署 SlateOS 桌面
 
-完整桌面通过 **NixOS flake 模块**分发，提供 `x86_64-linux` 与 `aarch64-linux` 软件包输出。请使用已有的 NixOS 机器或虚拟机。
+要在空白磁盘或虚拟机上安装 SlateOS，请下载[最新 release](https://github.com/BenchGrid-dev/slate/releases/latest) 附带的镜像（分为两部分，release 说明里有合并方法），从镜像启动并选择 **Install SlateOS**。装好的系统之后会自行更新。
+
+完整桌面也通过 **NixOS flake 模块**分发，提供 `x86_64-linux` 与 `aarch64-linux` 软件包输出，适用于已有的 NixOS 机器或虚拟机。
 
 在系统现有的 `flake.nix` 中添加 Slate 输入：
 
@@ -200,7 +202,7 @@ Terminal                         Desktop prompt
 | Agent 交互 | Claude Code 与 Codex 适配；Claude 订阅或自己的 API 密钥（OpenAI 或 Anthropic 格式）；终端和桌面输入框；运行中的 shell 内会话续接。 | 跨输入框会话的对话历史。 |
 | 桌面控制 | 独立 Agent 席位及其后台屏幕、无障碍树元素与动作（AT-SPI2）、按窗口截图、Unicode 输入、焦点验证、窗口排列及用户席位回退。 | 独立可见光标、合成器席位过滤和更多应用覆盖（Qt）。 |
 | 任务控制 | Claude Code 与 Codex 的审批和工具审计、任务记录、记忆、btrfs 快照、限定范围的撤销，以及经用户授权的 root（sudo 与 polkit 通过桌面对话框向用户索要密码）。 | Agent 身份隔离。 |
-| 发行版 | NixOS 模块、桌面配置、应用套件、设置应用、SlateOS 系统命令，以及 live/安装镜像（`nix build .#iso`），带图形安装器和 `slateos-install`；安装和首次登录时配置 agent 并提供教程；系统更新支持试启动和回退。 | 真机镜像测试、可下载的镜像、更新用的二进制缓存。 |
+| 发行版 | NixOS 模块、桌面配置、应用套件、设置应用、SlateOS 系统命令，以及 live/安装镜像（随每个 [release](https://github.com/BenchGrid-dev/slate/releases/latest) 提供下载，也可 `nix build .#iso`），带图形安装器和 `slateos-install`；安装和首次登录时配置 agent 并提供教程；系统更新支持试启动和回退，并从二进制缓存获取。 | 真机镜像测试。 |
 
 **应用兼容性是当前工作的重点。** 在 Agent 席位先于应用创建的条件下，foot、Firefox、GTK3（Thunar）和 GTK4/libadwaita 应用已通过验证。Electron 与 Chromium 应用只绑定一个席位：由 Agent 在后台打开时绑定 Agent 席位，否则绑定用户席位，此时可使用元素动作或回退至用户席位。Flatpak 应用的表现取决于其工具包。没有无障碍树的应用（如微信）通过截图和指针操作。Qt 尚未测试。当前桌面集成面向 sway 及其所需的 Wayland 协议，不能直接替换为 GNOME、KDE 或 X11。
 
