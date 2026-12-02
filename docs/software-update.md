@@ -74,7 +74,7 @@ services.slate.update = {
 
 ## Limits
 
-- Only systems laid out by the installer (0.2 and later) are updated this way. One installed from a 0.2 image has no updater yet; it gets there once, by hand: replace `/etc/slateos/slate` with the 0.3.0 source and run `sudo slateos-rebuild switch`.
+- Only systems laid out by the installer (0.2 and later) are updated this way. One installed from a 0.2 image has no updater yet; it gets there once, by hand: replace `/etc/slateos/slate` with the 0.3.0 source, add `update.enable = true;` to `services.slate` in `/etc/slateos/configuration.nix` and run `sudo slateos-rebuild switch` (the [changelog](../CHANGELOG.md) of 0.3.0 has the commands).
 - The check and the download need a network; there is no update from a USB stick with a button, though `slateos-update --config` can read a manifest from a `file://` address.
 - An update that changes the kernel or the desktop takes effect at the restart, never in the running session.
 - What you changed inside `/etc/slateos/slate` is replaced (and kept in `slate.previous` until the update after).

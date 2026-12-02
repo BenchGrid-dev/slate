@@ -36,7 +36,7 @@ Dates are intentions, not promises. Everything here is open for discussion. Rele
 - [x] Memory: remember / recall / forget MCP tools, `/remember` and `/memories`, listed at the start of every task
 - [x] systemd user service, notifications for terminal tasks, quiet tasks for the prompt
 - [x] Root for system changes with the user's consent: sudo through the `slate-askpass` dialog
-- [ ] Codex approvals (Codex exec has no approval channel yet; runs under its sandbox)
+- [x] Codex approvals, audit and undo through Codex's hooks, installed for the system (ADR 0011); its sandbox is a choice in Settings
 - [ ] Session context server (active windows, recent outputs); context is a per-turn delta today
 - [ ] Agent identity: separate uid / Landlock / cgroup
 
@@ -70,7 +70,7 @@ Dates are intentions, not promises. Everything here is open for discussion. Rele
 - [ ] Base OS Skills: browser, files, mail, calendar, printing, Bluetooth, power
 - [x] Installable image and installer (homes as user-owned btrfs subvolumes, skills preinstalled, the agent connected while installing): `0.2`
 - [x] Software update: releases named by a signed manifest, the system built against the release's nixpkgs, a trial start and a way back (ADR 0009)
-- [ ] The image as a download, and a binary cache so that an update compiles nothing
+- [x] The image as a download (attached to each release, in two parts), and a binary cache so that an update compiles nothing: `0.3`
 - [ ] Secure Boot; installing next to another system
 - [x] `0.1.0`, the first milestone (2026-10-15)
 
