@@ -17,10 +17,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    # While software update is being built: a push to its branch tries the workflow
-    # (nothing is uploaded). To be removed when the branch is merged.
-    branches: ["feat/software-update"]
-    paths: [".github/workflows/release.yml", "distro/release/**", "distro/iso/**"]
   workflow_dispatch:
     inputs:
       publish:
