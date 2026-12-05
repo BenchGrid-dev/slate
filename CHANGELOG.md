@@ -4,6 +4,32 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-05
+
+Fixes found in the first days of 0.3.0. Undo takes back what a task changed and leaves what you did afterwards, and it shows its plan and asks before it changes anything. The agent is no longer asked about every look at a window, and a deletion after `cd` is judged in the folder it happens in.
+
+Upgrading from 0.3.0:
+
+- An installed system finds this release in Settings, Software Update (or `slateos-update`), installs it while you work and starts it at the next restart. It is the first release to arrive that way.
+- `/undo` asks before it applies anything. A script that ran `slate undo` now needs `slate undo --yes`; without a terminal and without `--yes` it prints the plan and applies nothing.
+- A task that ran before the update has no snapshot of its end. Its undo lists everything that changed in its folders since it started, as 0.3.0 did, and now says so and asks.
+- A task that changes files takes two snapshots instead of one. The snapshots of the last 30 tasks are kept, as before.
+
+Changes since 0.3.0:
+
+- **Fix: undo took back more than the task.** Undo compared the snapshot taken before a task with your files as they are now, inside the folders the task worked in, so everything that had changed there since went with it: a folder you made an hour later was deleted, an edit of yours overwritten. `/undo` without an id means the last task that changed files, which can lie several tasks back, and it applied this without showing it. A task now takes a second snapshot when it ends, and undo takes back what changed between the two, where it is still as the task left it. What you made afterwards is not touched; a file the task changed and you changed again is left as it is and listed; a folder the task made stays when it holds something newer, less what the task put in it.
+- **Undo shows its plan and asks.** `/undo` and `slate undo` name the task (what you asked, how long ago, how many tasks have run since), list every path they would restore, delete or leave, and wait for a yes; they then apply it to the task that was shown. In the Slate prompt the question is a card with the whole plan, with Undo and Cancel. `/undo --preview` stops after the list, `--yes` does not ask. When the agent runs `slate undo` it gets the plan and the command that applies it, so it sees which task it would undo before it does.
+- **Fix: every look at a window was asked about.** Six of the agent's desktop tools had no rule in the policy (reading a window's elements and text, clicking an element, setting a field's text, moving a window between your screen and the agent's) and fell under "unknown tool", which asks. With approvals on, the default since 0.3.0, the agent stopped for a card each time it looked at a window through the accessibility tree. Looking is free now; clicking an element, setting a field's text and moving a window between the screens run after a snapshot, like other input on the agent's own screen; a click or a text set on your screen is asked about, as typing there is. A test reads the desktop server's own list of tools, so one without a rule fails the build.
+- **Fix: a deletion after `cd` was judged in the folder the command started in.** `cd /somewhere/else && rm -rf x` named `x`, and Slate looked for it in the task's folder: where that lay inside the snapshots, the command ran without a question although undo could not bring the files back. The other way round, tidying up inside the snapshotted folder from a terminal that stood elsewhere was asked about for no reason. Slate now follows `cd`, `pushd`, `popd` and subshells through a command; a folder it cannot work out (`cd $DIR`) counts as one undo cannot restore. Undo also looks in the folders a command changed to.
+- Fix: LibreOffice's dialogs had no icon in the dock.
+- The README shows SlateOS (screenshots of 0.3) and says how to install it from the image.
+
+Known limitations, where they differ from 0.3.0's:
+
+- What you change in a task's folders while the task is running lies between its two snapshots and counts as the task's: undo takes it back with the rest. The plan lists it.
+- The packages are those 0.3.0 was built with (nixos-26.05 of 2026-11-08); this release changes SlateOS's own programs only.
+- The update from 0.3.0 is the first one sent to installed systems. The updater was tested with releases made on the spot, on x86_64 in a virtual machine; it has not run on ARM or on real hardware.
+
 ## 0.3.0 — 2026-12-01
 
 The third milestone: SlateOS updates itself. An installed system finds a new release, installs it while you work and starts it on trial at the next restart, and the version before comes back by itself when the new one does not start. Codex now works under the same approvals, audit log and undo as Claude Code, the settings that lower a guard ask for your password, and the image is a download that no longer carries Claude Code.

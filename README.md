@@ -41,7 +41,7 @@ The central idea is simple: **an agent should have its own place on your desktop
 
 The repository contains both the Slate runtime and the SlateOS desktop configuration. You can start with the conversational shell or deploy the integrated desktop.
 
-> **Project status:** Pre-alpha · current version **0.3.0**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64), not yet on real hardware. See [project status](#project-status) for current boundaries.
+> **Project status:** Pre-alpha · current version **0.3.1**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64), not yet on real hardware. See [project status](#project-status) for current boundaries.
 
 ## A look around
 
@@ -56,11 +56,11 @@ The repository contains both the Slate runtime and the SlateOS desktop configura
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/approval.webp" alt="An approval card in the Slate prompt: the command, the reason, and Allow, Always this task, Deny"></td>
-    <td width="50%"><img src="docs/images/undo.webp" alt="slash in a terminal: a task that sorts files into folders, then /undo --preview and /undo"></td>
+    <td width="50%"><img src="docs/images/undo.webp" alt="slash in a terminal: a task that sorts files into folders, a file made afterwards, then /undo with its plan and its question; the later file stays"></td>
   </tr>
   <tr>
     <td><strong>What undo could not bring back is asked about first.</strong> The card shows the command and the reason (here, a deletion outside the snapshotted folder), with Allow, Always this task and Deny.</td>
-    <td><strong>A task in the terminal, and its way back.</strong> <code>slash</code> takes plain requests and shell commands in one place; <code>/undo</code> lists what a task changed, asks, and restores it from a btrfs snapshot.</td>
+    <td><strong>A task in the terminal, and its way back.</strong> <code>slash</code> takes plain requests and shell commands in one place; <code>/undo</code> lists what a task changed, asks, and restores it from a btrfs snapshot; what was made after the task (here <code>todo.txt</code>) stays.</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/installer.webp" alt="The SlateOS installer, step 3 of 5: Connect your agent"></td>
@@ -135,11 +135,11 @@ Each [release](https://github.com/BenchGrid-dev/slate/releases/latest) carries a
 1. Download both parts of the image and its `.sha256`, then join the parts (a release file may not be larger than 2 GiB) and check the result:
 
    ```sh
-   cat slateos-0.3.0-x86_64-linux.iso.part1 slateos-0.3.0-x86_64-linux.iso.part2 > slateos-0.3.0-x86_64-linux.iso
-   sha256sum -c slateos-0.3.0-x86_64-linux.iso.sha256    # macOS: shasum -a 256 -c
+   cat slateos-0.3.1-x86_64-linux.iso.part1 slateos-0.3.1-x86_64-linux.iso.part2 > slateos-0.3.1-x86_64-linux.iso
+   sha256sum -c slateos-0.3.1-x86_64-linux.iso.sha256    # macOS: shasum -a 256 -c
    ```
 
-   On Windows: `copy /b slateos-0.3.0-x86_64-linux.iso.part1+slateos-0.3.0-x86_64-linux.iso.part2 slateos-0.3.0-x86_64-linux.iso`. For ARM, the same with `aarch64` in place of `x86_64`.
+   On Windows: `copy /b slateos-0.3.1-x86_64-linux.iso.part1+slateos-0.3.1-x86_64-linux.iso.part2 slateos-0.3.1-x86_64-linux.iso`. For ARM, the same with `aarch64` in place of `x86_64`.
 2. Give the image to a virtual machine as its CD/DVD drive, or write it to a USB stick of 4 GB or more. The virtual machine starts in UEFI mode and has a disk of at least 20 GB; the release test uses 4 cores, 6 GB of memory and a 32 GB disk.
 3. Start from it. The desktop comes up with **Try SlateOS** and **Install SlateOS**; nothing on the computer changes until you install.
 4. The installer asks for the disk, your account, how the agent reaches a model, the applications and whether to encrypt the disk. Keep the internet connected: the image holds no agent program, and the installation downloads Claude Code and Codex.

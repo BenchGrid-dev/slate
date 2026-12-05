@@ -41,7 +41,7 @@
 
 本仓库同时包含 Slate 运行时与 SlateOS 桌面配置。你可以先体验对话式 shell，也可以部署完整桌面。
 
-> **项目状态：** Pre-alpha · 当前版本 **0.3.0**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，尚未在真机上验证。当前能力边界见[项目状态](#项目状态)。
+> **项目状态：** Pre-alpha · 当前版本 **0.3.1**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，尚未在真机上验证。当前能力边界见[项目状态](#项目状态)。
 
 ## 界面一览
 
@@ -56,11 +56,11 @@
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/approval.webp" alt="Slate 提示框中的审批卡片：命令、原因，以及 Allow、Always this task、Deny 三个按钮"></td>
-    <td width="50%"><img src="docs/images/undo.webp" alt="终端中的 slash：一个把文件按类型归入文件夹的任务，随后是 /undo --preview 和 /undo"></td>
+    <td width="50%"><img src="docs/images/undo.webp" alt="终端中的 slash：一个把文件按类型归入文件夹的任务，之后新建的一个文件，随后是 /undo 列出的计划和询问；后建的文件保留"></td>
   </tr>
   <tr>
     <td><strong>撤销不回来的操作，先问你。</strong>卡片上写明命令和原因（这里是删除快照范围之外的文件），可以选择允许、本任务内始终允许或拒绝。</td>
-    <td><strong>终端里的一个任务，以及退回去的路。</strong><code>slash</code> 在同一处接受自然语言请求和 shell 命令；<code>/undo</code> 列出任务改动了什么，询问后从 btrfs 快照中恢复。</td>
+    <td><strong>终端里的一个任务，以及退回去的路。</strong><code>slash</code> 在同一处接受自然语言请求和 shell 命令；<code>/undo</code> 列出任务改动了什么，询问后从 btrfs 快照中恢复；任务之后新建的内容（这里是 <code>todo.txt</code>）保留。</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/installer.webp" alt="SlateOS 安装器，第 3 步（共 5 步）：连接你的 Agent"></td>
@@ -135,11 +135,11 @@ Slate 启动官方 **Claude Code** 或 **Codex** CLI，通过其无头运行接�
 1. 下载镜像的两个部分和对应的 `.sha256`，合并后校验（release 的单个文件不能超过 2 GiB，所以分成两部分）：
 
    ```sh
-   cat slateos-0.3.0-x86_64-linux.iso.part1 slateos-0.3.0-x86_64-linux.iso.part2 > slateos-0.3.0-x86_64-linux.iso
-   sha256sum -c slateos-0.3.0-x86_64-linux.iso.sha256    # macOS：shasum -a 256 -c
+   cat slateos-0.3.1-x86_64-linux.iso.part1 slateos-0.3.1-x86_64-linux.iso.part2 > slateos-0.3.1-x86_64-linux.iso
+   sha256sum -c slateos-0.3.1-x86_64-linux.iso.sha256    # macOS：shasum -a 256 -c
    ```
 
-   Windows 上：`copy /b slateos-0.3.0-x86_64-linux.iso.part1+slateos-0.3.0-x86_64-linux.iso.part2 slateos-0.3.0-x86_64-linux.iso`。ARM 版把 `x86_64` 换成 `aarch64` 即可。
+   Windows 上：`copy /b slateos-0.3.1-x86_64-linux.iso.part1+slateos-0.3.1-x86_64-linux.iso.part2 slateos-0.3.1-x86_64-linux.iso`。ARM 版把 `x86_64` 换成 `aarch64` 即可。
 2. 把镜像挂到虚拟机的光驱上，或写入 4 GB 以上的 U 盘。虚拟机需以 UEFI 方式启动，磁盘不小于 20 GB；发布前的测试使用 4 核、6 GB 内存和 32 GB 磁盘。
 3. 从镜像启动。桌面出现后会给出 **Try SlateOS** 和 **Install SlateOS** 两个选择；安装之前，电脑上的任何内容都不会被改动。
 4. 安装器依次询问磁盘、账户、Agent 如何连接模型、应用集合以及是否加密磁盘。请保持联网：镜像不含任何 Agent 程序，安装过程会下载 Claude Code 和 Codex。
