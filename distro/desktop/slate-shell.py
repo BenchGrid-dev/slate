@@ -555,11 +555,16 @@ class ShellWindow(Gtk.ApplicationWindow):
         card.append(Gtk.Label(label=title, xalign=0, css_classes=["approval-title"]))
         card.append(Gtk.Label(label=ev.get("summary", ""), xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44, css_classes=["approval-detail"]))
         if ev.get("reason") and confirm:
-            # All of it, however long: the list scrolls instead of being cut.
-            plan = Gtk.Label(label=ev["reason"], xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44, selectable=False, css_classes=["activity"])
-            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=220)
-            scroll.set_child(plan)
-            card.append(scroll)
+            # All of it, however long: a long list scrolls instead of being cut.
+            plan = Gtk.Label(label=ev["reason"], xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44, css_classes=["activity"])
+            if ev["reason"].count("\n") < 10:
+                card.append(plan)
+            else:
+                scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=200, max_content_height=200)
+                scroll.set_child(plan)
+                card.append(scroll)
+            # The turn's "thinking…" is not what happens now: slash waits for the answer.
+            self.show_activity("")
         elif ev.get("reason"):
             card.append(Gtk.Label(label=ev["reason"], xalign=0, wrap=True, max_width_chars=44, css_classes=["activity"]))
         row = Gtk.Box(spacing=6)
