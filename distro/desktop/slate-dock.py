@@ -204,8 +204,12 @@ class Apps:
                 if k and (k not in self.by_key or info.should_show()):
                     self.by_key[k] = did
 
+    # A program whose dialogs carry another app_id than its windows and its entries.
+    ALIASES = {"soffice": "libreoffice-startcenter"}
+
     def entry_for(self, app_id):
         a = app_id.lower()
+        a = self.ALIASES.get(a, a)
         return self.by_key.get(a) or self.by_key.get(a.split(".")[-1])
 
 
