@@ -320,6 +320,8 @@ impl App {
             })
         });
         match applied {
+            // Nothing to take back was said already; the task now counts as undone.
+            Some(Ok(Reply::UndoResult { .. })) if nothing => {}
             Some(Ok(Reply::UndoResult {
                 restored,
                 deleted,
@@ -1067,6 +1069,16 @@ impl App {
         };
         let result = self.backend.run_turn(req, &mut on_event);
         let ok = result.is_ok();
+        // End the task before the panel hears that the turn is over: slated takes the
+        // snapshot of where the task ended, and what the person does once they are told
+        // it is done is theirs, not the task's. And before detaching: slated treats a
+        // task whose last UI goes away while it is still open as a shell that died
+        // mid-turn, and would end it as failed first.
+        if let Some(id) = &task_id {
+            if let Some(d) = self.daemon() {
+                d.task_end(id, ok);
+            }
+        }
         if ok && self.json {
             let done = last_done.borrow_mut().take().unwrap_or_else(
                 || serde_json::json!({"event": "done", "ok": true, "summary": null, "stats": null}),
@@ -1083,14 +1095,6 @@ impl App {
                     "{}",
                     yellow("hint: check the backend is installed and logged in; /agent to switch")
                 );
-            }
-        }
-        // End the task before detaching: slated treats a task whose last UI goes away
-        // while it is still open as a shell that died mid-turn, and would end it
-        // as failed first.
-        if let Some(id) = task_id {
-            if let Some(d) = self.daemon() {
-                d.task_end(&id, ok);
             }
         }
         if let Some(a) = attachment {

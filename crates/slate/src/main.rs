@@ -147,6 +147,8 @@ fn main() -> Result<()> {
             match c.call(Request::Undo {
                 task_id: Some(task_id),
             })? {
+                // Nothing to take back was said already; the task now counts as undone.
+                Reply::UndoResult { .. } if nothing => {}
                 Reply::UndoResult {
                     restored,
                     deleted,
