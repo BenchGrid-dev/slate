@@ -1,7 +1,5 @@
 <p align="center">
-  <a href="https://slate.benchgrid.dev">
-    <img src="https://slate.benchgrid.dev/opengraph-image" width="1200" alt="Slash &amp; SlateOS by BenchGrid — A little less human. A lot more possible.">
-  </a>
+  <a href="https://slate.benchgrid.dev"><img src="distro/desktop/icons/slate.svg" width="96" alt="SlateOS"></a>
 </p>
 
 <h1 align="center">SlateOS</h1>
@@ -12,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/BenchGrid-dev/slate/releases/latest"><img src="https://img.shields.io/github/v/release/BenchGrid-dev/slate?label=release" alt="Latest release"></a>
   <a href="https://github.com/BenchGrid-dev/slate/actions/workflows/ci.yml"><img src="https://github.com/BenchGrid-dev/slate/actions/workflows/ci.yml/badge.svg" alt="Rust CI"></a>
   <a href="#project-status"><img src="https://img.shields.io/badge/status-pre--alpha-orange" alt="Status: pre-alpha"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
@@ -19,10 +18,19 @@
 
 <p align="center">
   <a href="#getting-started">Get started</a> ·
+  <a href="#a-look-around">Screenshots</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="docs/roadmap.md">Roadmap</a> ·
   <a href="CONTRIBUTING.md">Contribute</a> ·
   <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/desktop.webp" alt="The SlateOS desktop while the agent works: a text editor with the person's notes, the Slate prompt following the task, and a window mirroring the agent's own screen, where it types a list in LibreOffice Writer">
+</p>
+
+<p align="center">
+  <sub>Asked for a packing list, the agent opened LibreOffice Writer on a screen of its own and types there with its own keyboard and pointer; your editor stays yours.<br>The window on the right mirrors the agent's screen, and the prompt in the corner follows what it does.</sub>
 </p>
 
 ---
@@ -34,6 +42,37 @@ The central idea is simple: **an agent should have its own place on your desktop
 The repository contains both the Slate runtime and the SlateOS desktop configuration. You can start with the conversational shell or deploy the integrated desktop.
 
 > **Project status:** Pre-alpha · current version **0.3.0**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64), not yet on real hardware. See [project status](#project-status) for current boundaries.
+
+## A look around
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/agent-screen.webp" alt="The agent's own screen: LibreOffice Writer with a packing list being typed"></td>
+    <td width="50%"><img src="docs/images/ask-page.webp" alt="The Slate prompt answering a question about the web page open in Firefox"></td>
+  </tr>
+  <tr>
+    <td><strong>The agent's own screen</strong>, at the moment shown above: a second output of your session that you never have to look at. The AI workspace mirrors it, and "show me" brings a window over to yours.</td>
+    <td><strong>Super+S asks about what is in front of you.</strong> The request goes out together with the window you are looking at, so a summary of this page took one turn and 3.5 seconds.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/approval.webp" alt="An approval card in the Slate prompt: the command, the reason, and Allow, Always this task, Deny"></td>
+    <td width="50%"><img src="docs/images/undo.webp" alt="slash in a terminal: a task that sorts files into folders, then /undo --preview and /undo"></td>
+  </tr>
+  <tr>
+    <td><strong>What undo could not bring back is asked about first.</strong> The card shows the command and the reason (here, a deletion outside the snapshotted folder), with Allow, Always this task and Deny.</td>
+    <td><strong>A task in the terminal, and its way back.</strong> <code>slash</code> takes plain requests and shell commands in one place; <code>/undo --preview</code> lists what a task changed and <code>/undo</code> restores it from a btrfs snapshot.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/installer.webp" alt="The SlateOS installer, step 3 of 5: Connect your agent"></td>
+    <td width="50%"><img src="docs/images/settings.webp" alt="Settings, AI: the Safeguards section and what the agent may do while the screen is locked"></td>
+  </tr>
+  <tr>
+    <td><strong>The image starts into the desktop, and you install from there.</strong> The installer's third step connects the agent: a Claude subscription, a ChatGPT subscription, or an API key of your own.</td>
+    <td><strong>Safeguards take your password.</strong> Bypassing approvals, Codex's sandbox and what the agent may do behind the lock screen are system settings, so the agent cannot change them itself.</td>
+  </tr>
+</table>
+
+Screenshots are of SlateOS 0.3 on the development system and, for the installer, of the 0.3.0 image in a virtual machine: cropped, with nothing added.
 
 ## Why SlateOS
 
@@ -83,28 +122,41 @@ The desktop prompt streams activity, presents supported approval requests as but
 
 ## Getting started
 
-### Try the shell from source
+| You have | Start with |
+| --- | --- |
+| A virtual machine or a PC to give to SlateOS | [The image](#install-slateos-from-the-image): it starts into the desktop, and you install from there. |
+| A NixOS system | [The flake module](#add-slateos-to-a-nixos-system). |
+| Linux or macOS and a Rust toolchain | [The shell alone, from source](#try-the-shell-from-source). |
 
-To explore the conversational interface, use Linux or macOS with a stable Rust toolchain, a C toolchain/linker, and an installed, authenticated Claude Code or Codex CLI on `PATH`.
+### Install SlateOS from the image
 
-```sh
-git clone https://github.com/BenchGrid-dev/slate.git
-cd slate
-cargo build --workspace
-./target/debug/slash
-```
+Each [release](https://github.com/BenchGrid-dev/slate/releases/latest) carries a live image for `x86_64` (most PCs) and `aarch64` (ARM, and virtual machines on Apple Silicon).
 
-The default backend is Claude Code. If you use Codex, enter `/agent codex` before your first task. Type `/help` to explore, or `/exit` to leave.
+1. Download both parts of the image and its `.sha256`, then join the parts (a release file may not be larger than 2 GiB) and check the result:
 
-This runs the shell without changing your login shell or desktop. `slash` starts the companion `slated` daemon when available. Desktop control requires a compatible Linux Wayland session; file recovery requires the btrfs setup described [below](#execution-and-recovery).
+   ```sh
+   cat slateos-0.3.0-x86_64-linux.iso.part1 slateos-0.3.0-x86_64-linux.iso.part2 > slateos-0.3.0-x86_64-linux.iso
+   sha256sum -c slateos-0.3.0-x86_64-linux.iso.sha256    # macOS: shasum -a 256 -c
+   ```
 
-For backend options and shell behavior, see the [slash reference](crates/slash/README.md). On Linux with Nix, `nix develop` provides the repository's development environment, and `nix build` builds the runtime package.
+   On Windows: `copy /b slateos-0.3.0-x86_64-linux.iso.part1+slateos-0.3.0-x86_64-linux.iso.part2 slateos-0.3.0-x86_64-linux.iso`. For ARM, the same with `aarch64` in place of `x86_64`.
+2. Give the image to a virtual machine as its CD/DVD drive, or write it to a USB stick of 4 GB or more. The virtual machine starts in UEFI mode and has a disk of at least 20 GB; the release test uses 4 cores, 6 GB of memory and a 32 GB disk.
+3. Start from it. The desktop comes up with **Try SlateOS** and **Install SlateOS**; nothing on the computer changes until you install.
+4. The installer asks for the disk, your account, how the agent reaches a model, the applications and whether to encrypt the disk. Keep the internet connected: the image holds no agent program, and the installation downloads Claude Code and Codex.
 
-### Run the SlateOS desktop
+Before you install:
 
-To install SlateOS on an empty disk or in a virtual machine, download the image attached to the [latest release](https://github.com/BenchGrid-dev/slate/releases/latest) (two parts; the release notes say how to join them), start from it and choose **Install SlateOS**. An installed system then updates itself.
+- SlateOS is pre-alpha and has been installed and started in virtual machines only (x86_64 under QEMU/KVM, ARM under QEMU). **A virtual machine is the place to try it**; no installation on real hardware has been tried yet.
+- The installer takes the whole disk you choose and erases it. It does not install next to another system.
+- The computer has to start in UEFI mode, with Secure Boot turned off.
+- Drivers are those of NixOS 26.05 with the redistributable firmware: graphics from Intel and AMD and the common Wi-Fi and Bluetooth chips are expected to work. NVIDIA cards run on the open driver (nouveau), which SlateOS has not been tried with, and Wi-Fi chips that need a non-free driver (some Broadcom) have none.
+- The agent needs a Claude subscription, a ChatGPT subscription or a model API key of your own.
 
-The integrated desktop is also distributed as a **NixOS flake module**, with package outputs for `x86_64-linux` and `aarch64-linux`, for an existing NixOS machine or VM.
+An installed system updates itself: it finds a newer release, builds it beside the running one, starts it once on trial and goes back if that fails. See [software update](docs/software-update.md).
+
+### Add SlateOS to a NixOS system
+
+On a NixOS machine or VM you already run, the integrated desktop is a **flake module**, with package outputs for `x86_64-linux` and `aarch64-linux`.
 
 Add the Slate input to your system's existing `flake.nix`:
 
@@ -136,6 +188,23 @@ The module links the bundled OS Skills for Claude Code at every login and again 
 Automatic skill installation for Codex is not yet implemented.
 
 See the [NixOS setup guide](distro/README.md) for all module options, agent installation, snapshot roots, and system configuration paths.
+
+### Try the shell from source
+
+To explore the conversational interface, use Linux or macOS with a stable Rust toolchain, a C toolchain/linker, and an installed, authenticated Claude Code or Codex CLI on `PATH`.
+
+```sh
+git clone https://github.com/BenchGrid-dev/slate.git
+cd slate
+cargo build --workspace
+./target/debug/slash
+```
+
+The default backend is Claude Code. If you use Codex, enter `/agent codex` before your first task. Type `/help` to explore, or `/exit` to leave.
+
+This runs the shell without changing your login shell or desktop. `slash` starts the companion `slated` daemon when available. Desktop control requires a compatible Linux Wayland session; file recovery requires the btrfs setup described [below](#execution-and-recovery).
+
+For backend options and shell behavior, see the [slash reference](crates/slash/README.md). On Linux with Nix, `nix develop` provides the repository's development environment, and `nix build` builds the runtime package.
 
 ## Architecture
 

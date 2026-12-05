@@ -1,7 +1,5 @@
 <p align="center">
-  <a href="https://slate.benchgrid.dev">
-    <img src="https://slate.benchgrid.dev/opengraph-image" width="1200" alt="BenchGrid 出品的 Slash 与 SlateOS — A little less human. A lot more possible.">
-  </a>
+  <a href="https://slate.benchgrid.dev"><img src="distro/desktop/icons/slate.svg" width="96" alt="SlateOS"></a>
 </p>
 
 <h1 align="center">SlateOS</h1>
@@ -12,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/BenchGrid-dev/slate/releases/latest"><img src="https://img.shields.io/github/v/release/BenchGrid-dev/slate?label=release" alt="最新版本"></a>
   <a href="https://github.com/BenchGrid-dev/slate/actions/workflows/ci.yml"><img src="https://github.com/BenchGrid-dev/slate/actions/workflows/ci.yml/badge.svg" alt="Rust CI"></a>
   <a href="#项目状态"><img src="https://img.shields.io/badge/status-pre--alpha-orange" alt="状态：pre-alpha"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="许可证：GPL-3.0-or-later"></a>
@@ -19,10 +18,19 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#界面一览">截图</a> ·
   <a href="docs/architecture.md">架构</a> ·
   <a href="docs/roadmap.md">路线图</a> ·
   <a href="CONTRIBUTING.md">参与贡献</a> ·
   <a href="README.md">English</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/desktop.webp" alt="Agent 工作时的 SlateOS 桌面：写着笔记的文本编辑器、跟随任务进度的 Slate 提示框，以及一个镜像 Agent 自己屏幕的窗口，它正在那块屏幕上的 LibreOffice Writer 里输入清单">
+</p>
+
+<p align="center">
+  <sub>你让它列一份行李清单：Agent 在自己的屏幕上打开 LibreOffice Writer，用自己的键盘和指针输入，你的编辑器仍然归你用。<br>右侧的窗口是 Agent 屏幕的镜像，角落里的提示框显示它正在做什么。</sub>
 </p>
 
 ---
@@ -34,6 +42,37 @@
 本仓库同时包含 Slate 运行时与 SlateOS 桌面配置。你可以先体验对话式 shell，也可以部署完整桌面。
 
 > **项目状态：** Pre-alpha · 当前版本 **0.3.0**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，尚未在真机上验证。当前能力边界见[项目状态](#项目状态)。
+
+## 界面一览
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/agent-screen.webp" alt="Agent 自己的屏幕：LibreOffice Writer 里正在输入行李清单"></td>
+    <td width="50%"><img src="docs/images/ask-page.webp" alt="Slate 提示框回答关于 Firefox 中当前网页的问题"></td>
+  </tr>
+  <tr>
+    <td><strong>Agent 自己的屏幕</strong>，与上图同一时刻：它是当前会话的第二块输出，你不必去看。AI 工作区是它的镜像，说一句“给我看看”，窗口就会移到你的屏幕上。</td>
+    <td><strong>按 Super+S，就眼前的内容提问。</strong>请求会连同你正在看的窗口一起交给 Agent，所以总结这个网页只用了一轮、3.5 秒。</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/approval.webp" alt="Slate 提示框中的审批卡片：命令、原因，以及 Allow、Always this task、Deny 三个按钮"></td>
+    <td width="50%"><img src="docs/images/undo.webp" alt="终端中的 slash：一个把文件按类型归入文件夹的任务，随后是 /undo --preview 和 /undo"></td>
+  </tr>
+  <tr>
+    <td><strong>撤销不回来的操作，先问你。</strong>卡片上写明命令和原因（这里是删除快照范围之外的文件），可以选择允许、本任务内始终允许或拒绝。</td>
+    <td><strong>终端里的一个任务，以及退回去的路。</strong><code>slash</code> 在同一处接受自然语言请求和 shell 命令；<code>/undo --preview</code> 列出任务改动了什么，<code>/undo</code> 从 btrfs 快照中恢复。</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/installer.webp" alt="SlateOS 安装器，第 3 步（共 5 步）：连接你的 Agent"></td>
+    <td width="50%"><img src="docs/images/settings.webp" alt="设置的 AI 页：Safeguards 一节，以及锁屏时 Agent 可以做什么"></td>
+  </tr>
+  <tr>
+    <td><strong>镜像启动后就是桌面，从桌面里安装。</strong>安装器的第三步连接 Agent：Claude 订阅、ChatGPT 订阅，或你自己的 API key。</td>
+    <td><strong>安全相关的设置需要你的密码。</strong>是否跳过审批、Codex 的沙箱、锁屏后 Agent 可以做什么，都是系统级设置，Agent 自己改不了。</td>
+  </tr>
+</table>
+
+截图来自开发环境中的 SlateOS 0.3，安装器一图来自虚拟机中的 0.3.0 镜像；只做了裁剪，没有添加任何内容。界面目前只有英文。
 
 ## 为什么是 SlateOS
 
@@ -83,28 +122,41 @@ Slate 启动官方 **Claude Code** 或 **Codex** CLI，通过其无头运行接�
 
 ## 快速开始
 
-### 从源码体验 shell
+| 你手头有 | 从这里开始 |
+| --- | --- |
+| 一台可以交给 SlateOS 的虚拟机或 PC | [镜像](#从镜像安装-slateos)：启动后就是桌面，从桌面里安装。 |
+| 一套 NixOS 系统 | [flake 模块](#在-nixos-系统上启用-slateos)。 |
+| Linux 或 macOS，以及 Rust 工具链 | [只体验 shell，从源码构建](#从源码体验-shell)。 |
 
-体验对话界面需要 Linux 或 macOS、稳定版 Rust 工具链、C 工具链与链接器，以及已安装、已登录且位于 `PATH` 中的 Claude Code 或 Codex CLI。
+### 从镜像安装 SlateOS
 
-```sh
-git clone https://github.com/BenchGrid-dev/slate.git
-cd slate
-cargo build --workspace
-./target/debug/slash
-```
+每个 [release](https://github.com/BenchGrid-dev/slate/releases/latest) 都附带 `x86_64`（大多数 PC）和 `aarch64`（ARM，以及 Apple Silicon 上的虚拟机）两种 live 镜像。
 
-默认后端为 Claude Code。如果使用 Codex，在第一个任务前输入 `/agent codex`。输入 `/help` 查看功能，输入 `/exit` 退出。
+1. 下载镜像的两个部分和对应的 `.sha256`，合并后校验（release 的单个文件不能超过 2 GiB，所以分成两部分）：
 
-这种方式不会修改登录 shell 或桌面配置。配套的 `slated` 可用时，`slash` 会启动它。桌面控制需要兼容的 Linux Wayland 会话；文件恢复需要[下文](#执行与恢复)所述的 btrfs 配置。
+   ```sh
+   cat slateos-0.3.0-x86_64-linux.iso.part1 slateos-0.3.0-x86_64-linux.iso.part2 > slateos-0.3.0-x86_64-linux.iso
+   sha256sum -c slateos-0.3.0-x86_64-linux.iso.sha256    # macOS：shasum -a 256 -c
+   ```
 
-后端选项与 shell 行为见 [slash 参考文档](crates/slash/README.md)。在安装了 Nix 的 Linux 系统上，`nix develop` 可进入仓库提供的开发环境，`nix build` 可构建运行时软件包。
+   Windows 上：`copy /b slateos-0.3.0-x86_64-linux.iso.part1+slateos-0.3.0-x86_64-linux.iso.part2 slateos-0.3.0-x86_64-linux.iso`。ARM 版把 `x86_64` 换成 `aarch64` 即可。
+2. 把镜像挂到虚拟机的光驱上，或写入 4 GB 以上的 U 盘。虚拟机需以 UEFI 方式启动，磁盘不小于 20 GB；发布前的测试使用 4 核、6 GB 内存和 32 GB 磁盘。
+3. 从镜像启动。桌面出现后会给出 **Try SlateOS** 和 **Install SlateOS** 两个选择；安装之前，电脑上的任何内容都不会被改动。
+4. 安装器依次询问磁盘、账户、Agent 如何连接模型、应用集合以及是否加密磁盘。请保持联网：镜像不含任何 Agent 程序，安装过程会下载 Claude Code 和 Codex。
 
-### 部署 SlateOS 桌面
+安装前请了解：
 
-要在空白磁盘或虚拟机上安装 SlateOS，请下载[最新 release](https://github.com/BenchGrid-dev/slate/releases/latest) 附带的镜像（分为两部分，release 说明里有合并方法），从镜像启动并选择 **Install SlateOS**。装好的系统之后会自行更新。
+- SlateOS 处于 pre-alpha 阶段，目前只在虚拟机中安装和启动过（x86_64 使用 QEMU/KVM，ARM 使用 QEMU）。**建议在虚拟机里体验**；尚未在真机上做过安装。
+- 安装器会占用并清空你选择的整块磁盘，不支持与其他系统并存。
+- 电脑需以 UEFI 方式启动，并关闭 Secure Boot。
+- 驱动来自 NixOS 26.05 及可再分发固件：Intel 和 AMD 的显卡、常见的 Wi-Fi 与蓝牙芯片预期可用。NVIDIA 显卡使用开源驱动（nouveau），SlateOS 尚未在其上测试；需要非自由驱动的 Wi-Fi 芯片（部分 Broadcom）没有驱动。
+- Agent 需要 Claude 订阅、ChatGPT 订阅，或你自己的模型 API key。
 
-完整桌面也通过 **NixOS flake 模块**分发，提供 `x86_64-linux` 与 `aarch64-linux` 软件包输出，适用于已有的 NixOS 机器或虚拟机。
+装好的系统会自行更新：发现新版本后，在当前系统旁边构建它，先试启动一次，失败则退回原版本。见[软件更新](docs/software-update.md)。
+
+### 在 NixOS 系统上启用 SlateOS
+
+在已有的 NixOS 机器或虚拟机上，完整桌面以 **flake 模块**的形式提供，包含 `x86_64-linux` 与 `aarch64-linux` 软件包输出。
 
 在系统现有的 `flake.nix` 中添加 Slate 输入：
 
@@ -136,6 +188,23 @@ slate.nixosModules.default
 面向 Codex 的自动 Skill 安装尚未实现。
 
 完整模块选项、Agent 安装、快照根目录和系统配置路径见 [NixOS 部署指南](distro/README.md)。
+
+### 从源码体验 shell
+
+体验对话界面需要 Linux 或 macOS、稳定版 Rust 工具链、C 工具链与链接器，以及已安装、已登录且位于 `PATH` 中的 Claude Code 或 Codex CLI。
+
+```sh
+git clone https://github.com/BenchGrid-dev/slate.git
+cd slate
+cargo build --workspace
+./target/debug/slash
+```
+
+默认后端为 Claude Code。如果使用 Codex，在第一个任务前输入 `/agent codex`。输入 `/help` 查看功能，输入 `/exit` 退出。
+
+这种方式不会修改登录 shell 或桌面配置。配套的 `slated` 可用时，`slash` 会启动它。桌面控制需要兼容的 Linux Wayland 会话；文件恢复需要[下文](#执行与恢复)所述的 btrfs 配置。
+
+后端选项与 shell 行为见 [slash 参考文档](crates/slash/README.md)。在安装了 Nix 的 Linux 系统上，`nix develop` 可进入仓库提供的开发环境，`nix build` 可构建运行时软件包。
 
 ## 系统架构
 
