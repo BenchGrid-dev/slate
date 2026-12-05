@@ -158,11 +158,15 @@ pub fn classify(tool_name: &str, input: &Value) -> Verdict {
         | "mcp__desktop__desktop_status"
         | "mcp__desktop__desktop_takeover_cancel"
         | "mcp__desktop__desktop_screenshot"
+        | "mcp__desktop__desktop_elements"
+        | "mcp__desktop__desktop_read"
         | "mcp__desktop__desktop_move" => v(Tier::Observe, "looks at the desktop"),
         "mcp__desktop__desktop_click"
         | "mcp__desktop__desktop_scroll"
         | "mcp__desktop__desktop_key"
         | "mcp__desktop__desktop_type"
+        | "mcp__desktop__desktop_element_click"
+        | "mcp__desktop__desktop_element_set_text"
             if input.get("seat").and_then(Value::as_str) == Some("user") =>
         {
             v(Tier::Confirm, "takes over your mouse and keyboard briefly")
@@ -172,9 +176,14 @@ pub fn classify(tool_name: &str, input: &Value) -> Verdict {
         | "mcp__desktop__desktop_key"
         | "mcp__desktop__desktop_focus"
         | "mcp__desktop__desktop_window_set"
-        | "mcp__desktop__desktop_arrange" => {
+        | "mcp__desktop__desktop_arrange"
+        | "mcp__desktop__desktop_element_click" => {
             v(Tier::Reversible, "drives the desktop on the agent seat")
         }
+        "mcp__desktop__desktop_show" | "mcp__desktop__desktop_hide" => v(
+            Tier::Reversible,
+            "moves windows between your screen and the agent's",
+        ),
         "mcp__desktop__desktop_close" => v(
             Tier::Reversible,
             "closes a window (the app may ask to save)",
@@ -185,6 +194,14 @@ pub fn classify(tool_name: &str, input: &Value) -> Verdict {
                 v(Tier::Confirm, "types a very large text")
             } else {
                 v(Tier::Reversible, "types on the agent seat")
+            }
+        }
+        "mcp__desktop__desktop_element_set_text" => {
+            let t = input.get("text").and_then(Value::as_str).unwrap_or("");
+            if t.len() > 2000 {
+                v(Tier::Confirm, "sets a very large text")
+            } else {
+                v(Tier::Reversible, "sets the text of a field")
             }
         }
         "mcp__desktop__desktop_launch" => {
@@ -1245,5 +1262,68 @@ sensitive = ["/srv/vault"]
             .tier,
             Tier::Confirm
         );
+    }
+
+    /// Reading a window through the accessibility tree asked for approval on every call
+    /// (0.3.0): the tools were missing here and fell under "unknown MCP tool".
+    #[test]
+    fn the_accessibility_tools_are_classified() {
+        install_test_policy();
+        for tool in ["desktop_elements", "desktop_read"] {
+            let c = classify(&format!("mcp__desktop__{tool}"), &json!({"window": "abc"}));
+            assert_eq!(c.tier, Tier::Observe, "{tool}");
+        }
+        for (tool, input) in [
+            ("desktop_element_click", json!({"id": "e3"})),
+            (
+                "desktop_element_set_text",
+                json!({"id": "e3", "text": "hi"}),
+            ),
+            ("desktop_show", json!({})),
+            ("desktop_hide", json!({"window": "abc"})),
+        ] {
+            let c = classify(&format!("mcp__desktop__{tool}"), &input);
+            assert_eq!(c.tier, Tier::Reversible, "{tool}");
+        }
+        // The pointer fallback on the person's seat is still theirs to allow.
+        for (tool, input) in [
+            ("desktop_element_click", json!({"id": "e3", "seat": "user"})),
+            (
+                "desktop_element_set_text",
+                json!({"id": "e3", "text": "hi", "seat": "user"}),
+            ),
+        ] {
+            let c = classify(&format!("mcp__desktop__{tool}"), &input);
+            assert_eq!(c.tier, Tier::Confirm, "{tool}");
+        }
+        let long = "x".repeat(2001);
+        assert_eq!(
+            classify(
+                "mcp__desktop__desktop_element_set_text",
+                &json!({"id": "e3", "text": long})
+            )
+            .tier,
+            Tier::Confirm
+        );
+    }
+
+    /// Every tool the desktop server offers has a rule of its own: a new one that is
+    /// forgotten here would ask the person each time it is called.
+    #[test]
+    fn every_desktop_tool_has_a_rule() {
+        install_test_policy();
+        let server = include_str!("../../slate-desktop/src/mcp.rs");
+        let mut tools = Vec::new();
+        for line in server.lines() {
+            if let Some(rest) = line.trim().strip_prefix("\"name\": \"desktop_") {
+                let name = rest.split('"').next().unwrap_or("");
+                tools.push(format!("desktop_{name}"));
+            }
+        }
+        assert!(tools.len() >= 20, "found only {tools:?}");
+        for tool in tools {
+            let c = classify(&format!("mcp__desktop__{tool}"), &json!({}));
+            assert_ne!(c.reason, "unknown MCP tool", "{tool} has no rule");
+        }
     }
 }
