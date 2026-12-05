@@ -105,12 +105,14 @@ impl State {
         };
         // What the call deletes: a shell command's operands, or the files a Codex
         // patch says it deletes.
-        let targets: Vec<String> = match tool_name {
-            "Bash" => policy::deletion_targets(cmd),
+        // A shell command's operands come with the directory it had changed to
+        // (`cd DIR && rm x`): that is where a relative one points.
+        let targets: Vec<(policy::Dir, String)> = match tool_name {
+            "Bash" => policy::deletion_targets_in(cmd),
             "apply_patch" => slate_proto::patch_files(cmd)
                 .into_iter()
                 .filter(|(change, _)| *change == slate_proto::PatchChange::Delete)
-                .map(|(_, path)| path)
+                .map(|(_, path)| (policy::Dir::Start, path))
                 .collect(),
             _ => return verdict,
         };
@@ -123,15 +125,27 @@ impl State {
                 reason: "deletes files, and there are no snapshots to undo it".into(),
             };
         };
-        for t in &targets {
-            let covered = resolve_target(t, cwd)
+        for (dir, t) in &targets {
+            let base = match dir {
+                policy::Dir::Start => cwd.map(Path::to_path_buf),
+                policy::Dir::At(d) => resolve_target(d, cwd),
+                policy::Dir::Unknown => None,
+            };
+            let covered = resolve_target(t, base.as_deref())
                 .map(|p| snap.covers(&p))
                 .unwrap_or(false);
             if !covered {
+                let relative = !t.starts_with('/') && !t.starts_with('~');
+                let shown = match dir {
+                    policy::Dir::At(d) if relative => {
+                        format!("{}/{t}", d.trim_end_matches('/'))
+                    }
+                    _ => t.clone(),
+                };
                 return policy::Verdict {
                     tier: Tier::Confirm,
                     reason: format!(
-                        "deletes {t}, which undo could not bring back (snapshots cover {})",
+                        "deletes {shown}, which undo could not bring back (snapshots cover {})",
                         snap.root.display()
                     ),
                 };
@@ -248,6 +262,13 @@ fn touched_paths(
     if tool_name == "Bash" {
         if let Some(c) = cwd {
             out.push(c.clone());
+        }
+        // Where the command changes to, it works as well: undo looks there too.
+        let cmd = input.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        for dir in policy::changed_dirs(cmd) {
+            if let Some(p) = resolve_target(&dir, cwd.map(|c| c.as_path())) {
+                out.push(p);
+            }
         }
     }
     if tool_name == "apply_patch" {
@@ -938,6 +959,72 @@ mod tests {
         assert_eq!(tier(&st, "rm Downloads/a.pdf", "/home/u"), Tier::Reversible);
         // Other writes keep their tier.
         assert_eq!(tier(&st, "echo hi > /tmp/x", "/home/u"), Tier::Reversible);
+    }
+
+    /// A command that changes directory deletes there, not where it started
+    /// (0.3.0 judged both of these by the starting directory).
+    #[test]
+    fn a_deletion_is_judged_where_the_command_has_changed_to() {
+        let (st, _d) = state(Some(Path::new("/home/u/work")));
+        // Started inside the snapshots, deletes outside them.
+        let v = st.verdict(
+            "Bash",
+            &json!({ "command": "cd /mnt/usb && rm -rf photos" }),
+            Some(Path::new("/home/u/work")),
+        );
+        assert_eq!(v.tier, Tier::Confirm);
+        assert!(v.reason.contains("deletes /mnt/usb/photos"), "{}", v.reason);
+        assert_eq!(
+            tier(&st, "cd .. && rm notes.txt", "/home/u/work"),
+            Tier::Confirm
+        );
+        // Started outside, works inside: sorting a folder does not ask.
+        assert_eq!(
+            tier(
+                &st,
+                "cd /home/u/work/inbox && mkdir -p Images && mv a.jpg b.png Images/",
+                "/home/u"
+            ),
+            Tier::Reversible
+        );
+        assert_eq!(
+            tier(&st, "cd work && cd inbox && rm old.txt", "/home/u"),
+            Tier::Reversible
+        );
+        // Where only the shell knows the directory, a relative path is anywhere.
+        assert_eq!(
+            tier(&st, "cd \"$DIR\" && rm a", "/home/u/work"),
+            Tier::Confirm
+        );
+        assert_eq!(
+            tier(&st, "cd \"$DIR\" && rm /home/u/work/a", "/home/u/work"),
+            Tier::Reversible
+        );
+        // A subshell's directory ends with it.
+        assert_eq!(
+            tier(&st, "(cd /tmp && ls); rm notes.txt", "/home/u/work"),
+            Tier::Reversible
+        );
+    }
+
+    #[test]
+    fn a_command_touches_where_it_changes_to() {
+        let cwd = PathBuf::from("/home/u");
+        assert_eq!(
+            touched_paths(
+                "Bash",
+                &json!({ "command": "cd work/inbox && mkdir Images && mv a.jpg Images/" }),
+                Some(&cwd),
+            ),
+            vec![
+                PathBuf::from("/home/u"),
+                PathBuf::from("/home/u/work/inbox")
+            ]
+        );
+        assert_eq!(
+            touched_paths("Bash", &json!({ "command": "ls" }), Some(&cwd)),
+            vec![PathBuf::from("/home/u")]
+        );
     }
 
     #[test]

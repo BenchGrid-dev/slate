@@ -858,20 +858,83 @@ fn shell_words(seg: &str) -> Vec<String> {
     out
 }
 
-/// What a shell command deletes, moves away or truncates, as written (`~/a`,
-/// `build/*.o`, `$DIR/x`): the operands of rm, rmdir, unlink, shred, mv and truncate,
-/// and where `find … -delete` starts. Empty when it deletes nothing. The caller
-/// decides whether undo could bring those back.
-pub fn deletion_targets(cmd: &str) -> Vec<String> {
+/// Where a shell command stands when it reaches one of its parts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dir {
+    /// Where it started: the caller's working directory.
+    Start,
+    /// After `cd DIR`, as written. A relative one is relative to where the command
+    /// started; relative ones in a row are joined.
+    At(String),
+    /// After a `cd` only the shell could follow (`cd -`, `cd "$X"`, `popd`).
+    Unknown,
+}
+
+impl Dir {
+    fn after_cd(&self, rest: &[String]) -> Dir {
+        let target = rest
+            .iter()
+            .map(String::as_str)
+            .find(|w| !w.starts_with('-') || *w == "-");
+        match target {
+            // `cd` alone goes home.
+            None => Dir::At("~".into()),
+            Some("-") => Dir::Unknown,
+            Some(t) if t.contains('$') || t.contains('`') => Dir::Unknown,
+            Some(t) if t.starts_with('/') || t == "~" || t.starts_with("~/") => Dir::At(t.into()),
+            Some(t) if t.starts_with('~') => Dir::Unknown,
+            Some(t) => match self {
+                Dir::Start => Dir::At(t.into()),
+                Dir::At(d) => Dir::At(format!("{}/{t}", d.trim_end_matches('/'))),
+                Dir::Unknown => Dir::Unknown,
+            },
+        }
+    }
+}
+
+/// `(` minus `)` outside quotes: above zero where a part opens a subshell, below
+/// where it closes one. `$(…)` inside one part counts as nothing.
+fn paren_balance(seg: &str) -> i32 {
+    let (mut single, mut double, mut n) = (false, false, 0);
+    for c in seg.chars() {
+        match c {
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '(' if !single && !double => n += 1,
+            ')' if !single && !double => n -= 1,
+            _ => {}
+        }
+    }
+    n
+}
+
+/// What a command deletes (see `deletion_targets`), each with the directory the
+/// command had changed to by then, and the directories it changes to.
+fn deletions_and_dirs(cmd: &str) -> (Vec<(Dir, String)>, Vec<String>) {
     let mut out = vec![];
+    let mut dirs: Vec<String> = vec![];
+    let mut dir = Dir::Start;
+    // The directory outside each open subshell: `(cd a && rm x); rm y`.
+    let mut outside: Vec<Dir> = vec![];
     for seg in split_segments(cmd) {
-        let words = shell_words(&seg);
+        let balance = paren_balance(&seg);
+        let mut body = seg.as_str();
+        if balance > 0 {
+            for _ in 0..balance {
+                outside.push(dir.clone());
+            }
+            body = body.trim_start_matches(|c: char| c == '(' || c.is_whitespace());
+        }
+        if balance < 0 {
+            body = body.trim_end_matches(|c: char| c == ')' || c.is_whitespace());
+        }
+        let words = shell_words(body);
         let mut i = 0;
         while let Some(w) = words.get(i) {
             let is_assignment = w.contains('=') && !w.starts_with('-');
             let is_wrapper = matches!(
                 w.as_str(),
-                "env" | "time" | "nice" | "command" | "builtin" | "exec"
+                "env" | "time" | "nice" | "command" | "builtin" | "exec" | "{" | "("
             );
             if is_assignment || is_wrapper {
                 i += 1;
@@ -879,47 +942,88 @@ pub fn deletion_targets(cmd: &str) -> Vec<String> {
                 break;
             }
         }
-        let Some(first) = words.get(i) else { continue };
-        let base = first
-            .rsplit('/')
-            .next()
-            .unwrap_or(first)
-            .to_ascii_lowercase();
-        let rest = &words[i + 1..];
-        // Redirections are not operands.
-        let operand = |w: &&String| !w.starts_with('-') && !w.contains('>') && !w.contains('<');
-        match base.as_str() {
-            "rm" | "rmdir" | "unlink" | "shred" | "mv" => {
-                out.extend(rest.iter().filter(operand).cloned());
-            }
-            "truncate" => {
-                let mut skip = false;
-                for w in rest {
-                    if skip {
-                        skip = false;
-                    } else if w == "-s" || w == "--size" || w == "-r" || w == "--reference" {
-                        skip = true;
-                    } else if operand(&w) {
-                        out.push(w.clone());
+        if let Some(first) = words.get(i) {
+            let base = first
+                .rsplit('/')
+                .next()
+                .unwrap_or(first)
+                .to_ascii_lowercase();
+            let rest = &words[i + 1..];
+            // Redirections are not operands.
+            let operand = |w: &&String| !w.starts_with('-') && !w.contains('>') && !w.contains('<');
+            let mut add = |t: String| out.push((dir.clone(), t));
+            match base.as_str() {
+                "rm" | "rmdir" | "unlink" | "shred" | "mv" => {
+                    rest.iter().filter(operand).cloned().for_each(&mut add);
+                }
+                "truncate" => {
+                    let mut skip = false;
+                    for w in rest {
+                        if skip {
+                            skip = false;
+                        } else if w == "-s" || w == "--size" || w == "-r" || w == "--reference" {
+                            skip = true;
+                        } else if operand(&w) {
+                            add(w.clone());
+                        }
                     }
                 }
+                "find" if rest.iter().any(|w| w == "-delete") => {
+                    let starts: Vec<String> = rest
+                        .iter()
+                        .take_while(|w| !w.starts_with('-') && *w != "(" && *w != "!")
+                        .cloned()
+                        .collect();
+                    if starts.is_empty() {
+                        add(".".into());
+                    } else {
+                        starts.into_iter().for_each(&mut add);
+                    }
+                }
+                "cd" => dir = dir.after_cd(rest),
+                // `pushd` alone swaps two directories of the shell's own list.
+                "pushd" if rest.iter().any(|w| !w.starts_with('-')) => dir = dir.after_cd(rest),
+                "pushd" | "popd" => dir = Dir::Unknown,
+                _ => {}
             }
-            "find" if rest.iter().any(|w| w == "-delete") => {
-                let starts: Vec<String> = rest
-                    .iter()
-                    .take_while(|w| !w.starts_with('-') && *w != "(" && *w != "!")
-                    .cloned()
-                    .collect();
-                if starts.is_empty() {
-                    out.push(".".into());
-                } else {
-                    out.extend(starts);
+            if let Dir::At(d) = &dir {
+                if !dirs.contains(d) {
+                    dirs.push(d.clone());
                 }
             }
-            _ => {}
+        }
+        for _ in balance..0 {
+            if let Some(d) = outside.pop() {
+                dir = d;
+            }
         }
     }
-    out
+    (out, dirs)
+}
+
+/// What a shell command deletes, moves away or truncates, as written (`~/a`,
+/// `build/*.o`, `$DIR/x`): the operands of rm, rmdir, unlink, shred, mv and truncate,
+/// and where `find … -delete` starts, each with the directory the command had
+/// changed to by then: `cd /mnt/usb && rm -rf photos` deletes `photos` in
+/// `/mnt/usb`, not where the command started. Empty when it deletes nothing. The
+/// caller decides whether undo could bring those back.
+pub fn deletion_targets_in(cmd: &str) -> Vec<(Dir, String)> {
+    deletions_and_dirs(cmd).0
+}
+
+/// The same without the directories.
+#[cfg(test)]
+fn deletion_targets(cmd: &str) -> Vec<String> {
+    deletion_targets_in(cmd)
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect()
+}
+
+/// The directories a shell command changes to with `cd`, as written: it works
+/// there as much as where it started.
+pub fn changed_dirs(cmd: &str) -> Vec<String> {
+    deletions_and_dirs(cmd).1
 }
 
 fn segment_is_read_only(seg: &str) -> bool {
@@ -1118,6 +1222,70 @@ pub(crate) mod tests {
         assert_eq!(deletion_targets("FOO=1 command rm x"), vec!["x"]);
         assert!(deletion_targets("ls -la; cat a | grep rm").is_empty());
         assert!(deletion_targets("find . -name x").is_empty());
+    }
+
+    /// `cd` inside the command decides where its relative paths point.
+    #[test]
+    fn deletion_targets_follow_cd() {
+        let at = |d: &str| Dir::At(d.to_string());
+        assert_eq!(
+            deletion_targets_in("cd /mnt/usb && rm -rf photos"),
+            vec![(at("/mnt/usb"), "photos".to_string())]
+        );
+        assert_eq!(
+            deletion_targets_in("rm a; cd b && cd c && mv x y"),
+            vec![
+                (Dir::Start, "a".to_string()),
+                (at("b/c"), "x".to_string()),
+                (at("b/c"), "y".to_string()),
+            ]
+        );
+        // An absolute or home directory starts over; `cd` alone goes home.
+        assert_eq!(
+            deletion_targets_in("cd a && cd ~/work && rm x; cd; rm y"),
+            vec![(at("~/work"), "x".to_string()), (at("~"), "y".to_string())]
+        );
+        // Only the shell knows where these lead.
+        for cmd in [
+            "cd \"$DIR\" && rm x",
+            "cd - && rm x",
+            "cd ~other && rm x",
+            "popd; rm x",
+        ] {
+            assert_eq!(
+                deletion_targets_in(cmd),
+                vec![(Dir::Unknown, "x".to_string())],
+                "{cmd}"
+            );
+        }
+        // A subshell's cd ends with it.
+        assert_eq!(
+            deletion_targets_in("(cd build && rm -f a.o); rm b"),
+            vec![
+                (at("build"), "a.o".to_string()),
+                (Dir::Start, "b".to_string())
+            ]
+        );
+        assert_eq!(
+            deletion_targets_in("{ cd build; rm a.o; }; rm b"),
+            vec![
+                (at("build"), "a.o".to_string()),
+                (at("build"), "b".to_string())
+            ]
+        );
+        // A command substitution is not a subshell around the command.
+        assert_eq!(
+            deletion_targets_in("cd x && rm $(cat list)"),
+            vec![
+                (at("x"), "$(cat".to_string()),
+                (at("x"), "list)".to_string())
+            ]
+        );
+        assert_eq!(
+            changed_dirs("cd ~/work/inbox && mkdir a && cd a && ls"),
+            vec!["~/work/inbox", "~/work/inbox/a"]
+        );
+        assert!(changed_dirs("ls -la; rm x").is_empty());
     }
 
     pub(crate) fn install_test_policy() {
