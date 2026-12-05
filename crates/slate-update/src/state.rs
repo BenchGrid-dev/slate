@@ -216,11 +216,19 @@ impl Lock {
         let dir = paths.state_dir();
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let file = File::create(paths.lock_file())?;
-        // SAFETY: flock on a descriptor this function owns.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            bail!("another update is running");
+        // A lock that was just let go can look taken for a moment: a process forked
+        // while it was held (another thread starting a program) carries the descriptor
+        // until it execs. Ask again for a fifth of a second before believing it.
+        for attempt in 0..20 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // SAFETY: flock on a descriptor this function owns.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Self { _file: file });
+            }
         }
-        Ok(Self { _file: file })
+        bail!("another update is running")
     }
 }
 
