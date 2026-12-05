@@ -36,6 +36,8 @@ pub struct UndoPlan {
     pub delete: Vec<PathBuf>,
     /// Files deleted since the snapshot: copy back.
     pub recreate: Vec<PathBuf>,
+    /// What the task changed and something changed again after it ended: left as it is.
+    pub kept: Vec<PathBuf>,
     /// Scope directories that were skipped or truncated, with why.
     pub notes: Vec<String>,
 }
@@ -174,8 +176,22 @@ impl Snapshotter {
             .unwrap_or(false)
     }
 
-    /// Diff the snapshot against the live tree inside `scope` (absolute dirs).
-    pub fn plan(&self, snap: &SnapshotInfo, scope: &[PathBuf]) -> Result<UndoPlan> {
+    /// What undoing a task would do inside `scope` (absolute dirs).
+    ///
+    /// `snap` was taken before the task's first change and `end` when the task ended:
+    /// what differs between the two is what changed while the task ran, and only that
+    /// is undone, where it is still as the task left it. What was made or changed after
+    /// the task ended is the person's (or a later task's) and stays; a path the task
+    /// changed that changed again is reported in `kept`.
+    ///
+    /// Without `end` (a task from before SlateOS 0.3.1, or one that never ended) the
+    /// live tree stands in for it: everything that differs from `snap` is in the plan.
+    pub fn plan(
+        &self,
+        snap: &SnapshotInfo,
+        end: Option<&SnapshotInfo>,
+        scope: &[PathBuf],
+    ) -> Result<UndoPlan> {
         let mut plan = UndoPlan::default();
         let mut budget = WALK_BUDGET;
         let mut seen_scopes: Vec<PathBuf> = vec![];
@@ -206,41 +222,73 @@ impl Snapshotter {
             seen_scopes.push(rel_dir.to_path_buf());
 
             let live = self.root.join(rel_dir);
-            let snapd = snap.path.join(rel_dir);
-            let mut live_map = BTreeMap::new();
-            let mut snap_map = BTreeMap::new();
-            let truncated = !collect(&live, &live, &mut live_map, &mut budget)
-                | !collect(&snapd, &snapd, &mut snap_map, &mut budget);
-            if truncated {
+            let before_dir = snap.path.join(rel_dir);
+            let after_dir = match end {
+                Some(e) => e.path.join(rel_dir),
+                None => live.clone(),
+            };
+            let mut before = BTreeMap::new();
+            let mut after = BTreeMap::new();
+            let mut complete = collect(&after_dir, &after_dir, &mut after, &mut budget)
+                & collect(&before_dir, &before_dir, &mut before, &mut budget);
+            // What the task made, changed and removed (relative to the scope).
+            let mut made: Vec<&PathBuf> = vec![];
+            let mut changed: Vec<&PathBuf> = vec![];
+            let mut removed: Vec<&PathBuf> = vec![];
+            for (rel, after_e) in &after {
+                if is_protected(&rel_dir.join(rel)) {
+                    continue;
+                }
+                match before.get(rel) {
+                    None => made.push(rel),
+                    Some(before_e) if after_e.differs(before_e) => changed.push(rel),
+                    Some(_) => {}
+                }
+            }
+            for rel in before.keys() {
+                if !after.contains_key(rel) && !is_protected(&rel_dir.join(rel)) {
+                    removed.push(rel);
+                }
+            }
+            if end.is_none() {
+                // The live tree is the "after": all of it goes back.
+                plan.restore.extend(changed.iter().map(|r| rel_dir.join(r)));
+                plan.delete.extend(made.iter().map(|r| rel_dir.join(r)));
+                plan.recreate
+                    .extend(removed.iter().map(|r| rel_dir.join(r)));
+            } else {
+                let mut since = Since {
+                    live: &live,
+                    before: &before,
+                    after: &after,
+                    rel_dir,
+                    budget: &mut budget,
+                    complete: true,
+                    plan: &mut plan,
+                };
+                for rel in changed {
+                    since.changed(rel);
+                }
+                for rel in outermost(&made) {
+                    since.made(rel);
+                }
+                for rel in outermost(&removed) {
+                    since.removed(rel);
+                }
+                complete &= since.complete;
+            }
+            if !complete {
                 plan.notes.push(format!(
                     "{} was too large to diff completely",
                     dir.display()
                 ));
             }
-            for (rel, live_e) in &live_map {
-                let full = rel_dir.join(rel);
-                if is_protected(&full) {
-                    continue;
-                }
-                match snap_map.get(rel) {
-                    None => plan.delete.push(full),
-                    Some(snap_e) => {
-                        if live_e.differs(snap_e) {
-                            plan.restore.push(full);
-                        }
-                    }
-                }
-            }
-            for rel in snap_map.keys() {
-                let full = rel_dir.join(rel);
-                if !live_map.contains_key(rel) && !is_protected(&full) {
-                    plan.recreate.push(full);
-                }
-            }
         }
         // Deleting a directory deletes its children; drop redundant entries.
         prune_nested(&mut plan.delete);
         prune_nested(&mut plan.recreate);
+        plan.kept.sort();
+        plan.kept.dedup();
         Ok(plan)
     }
 
@@ -307,6 +355,28 @@ enum Kind {
 }
 
 impl Entry {
+    fn of(path: &Path, md: &std::fs::Metadata) -> Entry {
+        let ft = md.file_type();
+        let kind = if ft.is_symlink() {
+            Kind::Symlink
+        } else if ft.is_dir() {
+            Kind::Dir
+        } else if ft.is_file() {
+            Kind::File
+        } else {
+            Kind::Other
+        };
+        Entry {
+            kind,
+            size: md.len(),
+            mtime: md.mtime(),
+            mtime_nsec: md.mtime_nsec(),
+            link: (kind == Kind::Symlink)
+                .then(|| std::fs::read_link(path).ok())
+                .flatten(),
+        }
+    }
+
     fn differs(&self, other: &Entry) -> bool {
         if self.kind != other.kind {
             return true;
@@ -319,6 +389,131 @@ impl Entry {
             }
             Kind::Symlink => self.link != other.link,
             Kind::Dir | Kind::Other => false,
+        }
+    }
+}
+
+/// What is at `path` now, if anything.
+fn entry_at(path: &Path) -> Option<Entry> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    Some(Entry::of(path, &md))
+}
+
+/// The paths of `rels` (sorted) that do not lie inside another of them.
+fn outermost<'a>(rels: &[&'a PathBuf]) -> Vec<&'a PathBuf> {
+    let mut out: Vec<&PathBuf> = vec![];
+    for rel in rels {
+        if !out.last().map(|top| rel.starts_with(top)).unwrap_or(false) {
+            out.push(rel);
+        }
+    }
+    out
+}
+
+/// One scope of an undo that knows where the task ended: each path the task changed
+/// is looked at as it is now, and goes back only if it is still as the task left it.
+struct Since<'a> {
+    live: &'a Path,
+    before: &'a BTreeMap<PathBuf, Entry>,
+    after: &'a BTreeMap<PathBuf, Entry>,
+    rel_dir: &'a Path,
+    budget: &'a mut usize,
+    complete: bool,
+    plan: &'a mut UndoPlan,
+}
+
+impl Since<'_> {
+    fn now(&self, rel: &Path) -> Option<Entry> {
+        entry_at(&self.live.join(rel))
+    }
+
+    /// The entries directly inside `rel`, of `map`.
+    fn children<'m>(map: &'m BTreeMap<PathBuf, Entry>, rel: &Path) -> Vec<&'m PathBuf> {
+        map.range(rel.to_path_buf()..)
+            .map(|(p, _)| p)
+            .skip(1)
+            .take_while(|p| p.starts_with(rel))
+            .filter(|p| p.parent() == Some(rel))
+            .collect()
+    }
+
+    /// Whether the directory `rel` holds, now, nothing but what the task left in it,
+    /// each as the task left it. What is gone since does not count.
+    fn untouched_since(&mut self, rel: &Path) -> bool {
+        let dir = self.live.join(rel);
+        let mut now = BTreeMap::new();
+        if !collect(&dir, &dir, &mut now, self.budget) {
+            self.complete = false;
+            return false;
+        }
+        now.iter().all(|(inside, e)| {
+            self.after
+                .get(&rel.join(inside))
+                .map(|a| !e.differs(a))
+                .unwrap_or(false)
+        })
+    }
+
+    /// The task changed `rel`, which was there before.
+    fn changed(&mut self, rel: &Path) {
+        let after = &self.after[rel];
+        let as_left = match self.now(rel) {
+            Some(now) if !now.differs(after) => {
+                // A directory where a file was: it goes with all that is in it.
+                after.kind != Kind::Dir || self.untouched_since(rel)
+            }
+            _ => false,
+        };
+        let full = self.rel_dir.join(rel);
+        if as_left {
+            self.plan.restore.push(full);
+        } else {
+            self.plan.kept.push(full);
+        }
+    }
+
+    /// The task made `rel`.
+    fn made(&mut self, rel: &Path) {
+        let after = &self.after[rel];
+        let full = self.rel_dir.join(rel);
+        if is_protected(&full) {
+            return;
+        }
+        match self.now(rel) {
+            // Gone already.
+            None => {}
+            Some(now) if now.differs(after) => self.plan.kept.push(full),
+            Some(_) if after.kind != Kind::Dir => self.plan.delete.push(full),
+            Some(_) => {
+                if !holds_protected(&full) && self.untouched_since(rel) {
+                    self.plan.delete.push(full);
+                } else {
+                    // It holds what came later: it stays, less what the task put in it.
+                    self.plan.kept.push(full);
+                    for child in Self::children(self.after, rel) {
+                        self.made(child);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The task removed `rel`.
+    fn removed(&mut self, rel: &Path) {
+        let full = self.rel_dir.join(rel);
+        if is_protected(&full) {
+            return;
+        }
+        match self.now(rel) {
+            None => self.plan.recreate.push(full),
+            // A directory is there again: what was in it comes back into it.
+            Some(now) if now.kind == Kind::Dir && self.before[rel].kind == Kind::Dir => {
+                for child in Self::children(self.before, rel) {
+                    self.removed(child);
+                }
+            }
+            // Something else took its place.
+            Some(_) => self.plan.kept.push(full),
         }
     }
 }
@@ -345,31 +540,9 @@ fn collect(
         let Ok(rel) = p.strip_prefix(base) else {
             continue;
         };
-        let ft = md.file_type();
-        let kind = if ft.is_symlink() {
-            Kind::Symlink
-        } else if ft.is_dir() {
-            Kind::Dir
-        } else if ft.is_file() {
-            Kind::File
-        } else {
-            Kind::Other
-        };
-        let link = if kind == Kind::Symlink {
-            std::fs::read_link(&p).ok()
-        } else {
-            None
-        };
-        out.insert(
-            rel.to_path_buf(),
-            Entry {
-                kind,
-                size: md.len(),
-                mtime: md.mtime(),
-                mtime_nsec: md.mtime_nsec(),
-                link,
-            },
-        );
+        let entry = Entry::of(&p, &md);
+        let kind = entry.kind;
+        out.insert(rel.to_path_buf(), entry);
         if kind == Kind::Dir && !collect(base, &p, out, budget) {
             return false;
         }
@@ -394,6 +567,13 @@ fn is_protected(rel: &Path) -> bool {
     PROTECTED
         .iter()
         .any(|p| s == *p || s.starts_with(&format!("{p}/")))
+}
+
+/// Whether something undo never touches lies inside `rel`.
+fn holds_protected(rel: &Path) -> bool {
+    PROTECTED
+        .iter()
+        .any(|p| Path::new(p) != rel && Path::new(p).starts_with(rel))
 }
 
 /// Prune on a thread of its own: no tool call waits for old snapshots to go. One round
@@ -426,24 +606,43 @@ pub fn prune_in_background(snap: &Snapshotter, keep: usize) {
     });
 }
 
-/// When the snapshot of this name was taken, in milliseconds. slated names a snapshot
-/// after its task, and a task's id begins with the time it started (`tasks::new_task_id`).
-/// The directory's own times cannot say: a snapshot carries those of what it was taken of.
-fn taken_at(name: &str) -> Option<u64> {
-    let mut parts = name.split('-');
-    let at = u64::from_str_radix(parts.next()?, 16).ok()?;
-    (parts.count() == 2).then_some(at)
+/// The name of the snapshot taken when the task `task_id` ended.
+pub fn end_name(task_id: &str) -> String {
+    format!("{task_id}{END}")
 }
 
-/// The snapshots to remove so that the `keep` newest remain, oldest first. A name that
-/// is not a task's is not slated's to remove, and does not count.
+const END: &str = ".end";
+
+/// When the task this snapshot belongs to started, in milliseconds. slated names a
+/// snapshot after its task (the one taken when the task ended has `.end` after it), and
+/// a task's id begins with the time it started (`tasks::new_task_id`). The directory's
+/// own times cannot say: a snapshot carries those of what it was taken of.
+fn taken_at(name: &str) -> Option<u64> {
+    let mut parts = name.strip_suffix(END).unwrap_or(name).split('-');
+    let at = u64::from_str_radix(parts.next()?, 16).ok()?;
+    let rest: Vec<&str> = parts.collect();
+    let hex = |s: &&str| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit());
+    (rest.len() == 2 && rest.iter().all(hex)).then_some(at)
+}
+
+/// The snapshots to remove so that those of the `keep` newest tasks remain, oldest
+/// first. A task's two snapshots go together. A name that is not a task's is not
+/// slated's to remove, and does not count.
 fn beyond(names: impl Iterator<Item = String>, keep: usize) -> Vec<String> {
     let mut snaps: Vec<(u64, String)> = names
         .filter_map(|n| taken_at(&n).map(|at| (at, n)))
         .collect();
     snaps.sort();
-    let extra = snaps.len().saturating_sub(keep);
-    snaps.into_iter().take(extra).map(|(_, n)| n).collect()
+    let task = |name: &str| name.strip_suffix(END).unwrap_or(name).to_string();
+    let mut tasks: Vec<String> = snaps.iter().map(|(_, n)| task(n)).collect();
+    tasks.dedup();
+    let extra = tasks.len().saturating_sub(keep);
+    let old: std::collections::HashSet<&String> = tasks.iter().take(extra).collect();
+    snaps
+        .iter()
+        .filter(|(_, n)| old.contains(&task(n)))
+        .map(|(_, n)| n.clone())
+        .collect()
 }
 
 fn set_read_only(snap: &Path, read_only: bool) -> Result<()> {
@@ -576,7 +775,11 @@ mod tests {
             dir: tmp.path().join("snaps"),
         };
         let plan = s
-            .plan(&SnapshotInfo { path: snap.clone() }, &[root.join("proj")])
+            .plan(
+                &SnapshotInfo { path: snap.clone() },
+                None,
+                &[root.join("proj")],
+            )
             .unwrap();
         assert_eq!(plan.restore, vec![PathBuf::from("proj/changed.txt")]);
         assert_eq!(plan.delete, vec![PathBuf::from("proj/new")]);
@@ -627,6 +830,7 @@ mod tests {
         let plan = s
             .plan(
                 &SnapshotInfo { path: snap.clone() },
+                None,
                 &[root.join("inbox"), home.clone()],
             )
             .unwrap();
@@ -636,9 +840,170 @@ mod tests {
         );
         assert!(plan.notes.is_empty(), "{:?}", plan.notes);
         let elsewhere = tmp.path().join("elsewhere");
-        let plan = s.plan(&SnapshotInfo { path: snap }, &[elsewhere]).unwrap();
+        let plan = s
+            .plan(&SnapshotInfo { path: snap }, None, &[elsewhere])
+            .unwrap();
         assert!(plan.recreate.is_empty());
         assert_eq!(plan.notes.len(), 1);
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        let st = Command::new("cp")
+            .args(["-a"])
+            .arg(from)
+            .arg(to)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+
+    fn paths(list: &[&str]) -> Vec<PathBuf> {
+        list.iter().map(PathBuf::from).collect()
+    }
+
+    /// A task, then the person goes on working in the same folder, then the task is
+    /// undone: what the task did goes back, what came after it stays.
+    #[test]
+    fn undo_leaves_what_came_after_the_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let before = tmp.path().join("before");
+        let after = tmp.path().join("after");
+        touch(&root.join("proj/keep.txt"), "same");
+        touch(&root.join("proj/changed.txt"), "old");
+        touch(&root.join("proj/twice.txt"), "old");
+        touch(&root.join("proj/gone.txt"), "bye");
+        touch(&root.join("proj/old/a.txt"), "a");
+        touch(&root.join("proj/old/b.txt"), "b");
+        copy(&root, &before);
+        // The task.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        touch(&root.join("proj/changed.txt"), "by the task");
+        touch(&root.join("proj/twice.txt"), "by the task");
+        fs::remove_file(root.join("proj/gone.txt")).unwrap();
+        fs::remove_dir_all(root.join("proj/old")).unwrap();
+        touch(&root.join("proj/made.txt"), "made");
+        touch(&root.join("proj/edited.txt"), "made");
+        touch(&root.join("proj/sorted/one.txt"), "1");
+        touch(&root.join("proj/sorted/two.txt"), "2");
+        touch(&root.join("proj/tmp/x.txt"), "x");
+        copy(&root, &after);
+        // The person, afterwards.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        touch(&root.join("proj/keep.txt"), "the person's edit");
+        touch(&root.join("proj/twice.txt"), "the person's edit, longer");
+        touch(&root.join("proj/edited.txt"), "the person's edit");
+        touch(&root.join("proj/mine.txt"), "new");
+        touch(&root.join("proj/inbox/letter.txt"), "new folder");
+        touch(
+            &root.join("proj/sorted/three.txt"),
+            "added to the task's folder",
+        );
+        touch(&root.join("proj/old/c.txt"), "the folder is there again");
+
+        let s = Snapshotter {
+            root: root.clone(),
+            dir: tmp.path().join("snaps"),
+        };
+        let before = SnapshotInfo { path: before };
+        let after = SnapshotInfo { path: after };
+        let plan = s.plan(&before, Some(&after), &[root.join("proj")]).unwrap();
+        assert_eq!(plan.restore, paths(&["proj/changed.txt"]));
+        assert_eq!(
+            plan.delete,
+            paths(&[
+                "proj/made.txt",
+                "proj/sorted/one.txt",
+                "proj/sorted/two.txt",
+                "proj/tmp"
+            ])
+        );
+        assert_eq!(
+            plan.recreate,
+            paths(&["proj/gone.txt", "proj/old/a.txt", "proj/old/b.txt"])
+        );
+        assert_eq!(
+            plan.kept,
+            paths(&["proj/edited.txt", "proj/sorted", "proj/twice.txt"])
+        );
+        assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+
+        s.apply(&before, &plan).unwrap();
+        let read = |p: &str| fs::read_to_string(root.join(p)).unwrap();
+        assert_eq!(read("proj/changed.txt"), "old");
+        assert_eq!(read("proj/gone.txt"), "bye");
+        assert_eq!(read("proj/old/a.txt"), "a");
+        assert_eq!(read("proj/old/c.txt"), "the folder is there again");
+        assert!(!root.join("proj/made.txt").exists());
+        assert!(!root.join("proj/tmp").exists());
+        assert!(!root.join("proj/sorted/one.txt").exists());
+        // The person's work is as they left it.
+        assert_eq!(read("proj/keep.txt"), "the person's edit");
+        assert_eq!(read("proj/twice.txt"), "the person's edit, longer");
+        assert_eq!(read("proj/edited.txt"), "the person's edit");
+        assert_eq!(read("proj/mine.txt"), "new");
+        assert_eq!(read("proj/inbox/letter.txt"), "new folder");
+        assert_eq!(read("proj/sorted/three.txt"), "added to the task's folder");
+
+        // Without the snapshot of the task's end, all that differs from its start is
+        // in the plan: what an undo was before there was one.
+        let all = s.plan(&before, None, &[root.join("proj")]).unwrap();
+        assert!(all.delete.contains(&PathBuf::from("proj/mine.txt")));
+        assert!(all.delete.contains(&PathBuf::from("proj/inbox")));
+        assert!(all.kept.is_empty());
+    }
+
+    /// Undone at once, a task leaves nothing: the common case is what it was.
+    #[test]
+    fn undo_right_after_the_task_takes_all_of_it_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let before = tmp.path().join("before");
+        let after = tmp.path().join("after");
+        touch(&root.join("a.pdf"), "a");
+        touch(&root.join("b.jpg"), "b");
+        touch(&root.join("notes.txt"), "n");
+        copy(&root, &before);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::create_dir_all(root.join("pdfs")).unwrap();
+        fs::rename(root.join("a.pdf"), root.join("pdfs/a.pdf")).unwrap();
+        fs::create_dir_all(root.join("images")).unwrap();
+        fs::rename(root.join("b.jpg"), root.join("images/b.jpg")).unwrap();
+        touch(&root.join("notes.txt"), "rewritten");
+        copy(&root, &after);
+        let s = Snapshotter {
+            root: root.clone(),
+            dir: tmp.path().join("snaps"),
+        };
+        let before = SnapshotInfo { path: before };
+        let plan = s
+            .plan(
+                &before,
+                Some(&SnapshotInfo { path: after }),
+                std::slice::from_ref(&root),
+            )
+            .unwrap();
+        assert_eq!(plan.restore, paths(&["notes.txt"]));
+        assert_eq!(plan.delete, paths(&["images", "pdfs"]));
+        assert_eq!(plan.recreate, paths(&["a.pdf", "b.jpg"]));
+        assert!(plan.kept.is_empty());
+        s.apply(&before, &plan).unwrap();
+        let mut left: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["a.pdf", "b.jpg", "notes.txt"]);
+        assert_eq!(fs::read_to_string(root.join("notes.txt")).unwrap(), "n");
+    }
+
+    #[test]
+    fn a_folder_that_holds_what_undo_never_touches_is_not_removed_whole() {
+        assert!(holds_protected(Path::new(".local")));
+        assert!(holds_protected(Path::new(".cargo")));
+        assert!(holds_protected(Path::new("")));
+        assert!(!holds_protected(Path::new(".cache")));
+        assert!(!holds_protected(Path::new("proj")));
     }
 
     #[test]
@@ -660,6 +1025,22 @@ mod tests {
             beyond(all(), 0),
             ["19ac0000001-4d2-0", "19ac0000002-91-0", "19ac0000003-4d2-2"]
         );
+        // The two snapshots of a task count once and go together.
+        let pairs = [
+            "19ac0000002-4d2-1.end",
+            "19ac0000001-4d2-0",
+            "19ac0000002-4d2-1",
+            "19ac0000001-4d2-0.end",
+            "19ac0000003-4d2-2",
+        ];
+        let all = || pairs.iter().map(|n| n.to_string());
+        assert_eq!(beyond(all(), 3), Vec::<String>::new());
+        assert_eq!(
+            beyond(all(), 2),
+            ["19ac0000001-4d2-0", "19ac0000001-4d2-0.end"]
+        );
+        assert_eq!(beyond(all(), 1).len(), 4);
+        assert_eq!(end_name("19ac0000001-4d2-0"), "19ac0000001-4d2-0.end");
         // A longer number is a later time, not an earlier word.
         let later = ["100000000000-1-0", "fffffffffff-1-0"].map(String::from);
         assert_eq!(beyond(later.into_iter(), 1), ["fffffffffff-1-0"]);
@@ -684,6 +1065,8 @@ mod tests {
             "19ac0000001-4d2",
             "a-b-c-d",
             "zz-1-0",
+            "19ac0000001-4d2-0.bak",
+            "19ac0000001-4d2-0.end.end",
         ] {
             assert_eq!(taken_at(other), None, "{other}");
         }

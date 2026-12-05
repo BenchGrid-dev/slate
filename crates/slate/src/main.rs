@@ -16,7 +16,9 @@ usage:
   slate status                 daemon version and whether snapshots work
   slate audit [N]              last N audit entries (default 30)
   slate tasks [N]              recent tasks
-  slate undo [--preview] [ID]  roll back the last (or given) task's file changes
+  slate undo [--preview] [--yes] [ID]
+                               take back what the last (or given) task changed: shows the
+                               task and every path first and asks; --yes applies unasked
   slate remember TEXT          store a memory; slate memories [QUERY] lists them; slate forget ID
   slate agent-status           one-line JSON for a panel module (waybar custom module)
   slate skills install [DIR]   link OS Skills (default: the bundled base set) into ~/.claude/skills
@@ -118,32 +120,48 @@ fn main() -> Result<()> {
             }
         }
         "undo" => {
+            use std::io::{IsTerminal, Write};
             let preview = args.iter().any(|a| a == "--preview" || a == "-n");
+            let yes = args.iter().any(|a| a == "--yes" || a == "-y");
             let id = args.iter().skip(1).find(|a| !a.starts_with('-')).cloned();
             let mut c = Client::connect()?;
-            let req = if preview {
-                Request::UndoPreview { task_id: id }
-            } else {
-                Request::Undo { task_id: id }
-            };
-            match c.call(req)? {
+            // The plan first, always: which task it is, and every path.
+            let (task_id, nothing) = show_undo(c.call(Request::UndoPreview { task_id: id })?)?;
+            if preview {
+                return Ok(());
+            }
+            if !nothing && !yes {
+                if !std::io::stdin().is_terminal() {
+                    bail!("not applied: nobody is here to say yes. `slate undo --yes {task_id}` applies exactly this");
+                }
+                print!("Undo this? [y/N] ");
+                std::io::stdout().flush()?;
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    println!("left as it is");
+                    return Ok(());
+                }
+            }
+            // Exactly the task that was shown, whatever has started since.
+            match c.call(Request::Undo {
+                task_id: Some(task_id),
+            })? {
                 Reply::UndoResult {
-                    task_id,
                     restored,
                     deleted,
-                    note,
-                } => {
-                    println!("task {task_id} ({note})");
-                    for p in &restored {
-                        println!("  restore {}", p.display());
+                    kept,
+                    ..
+                } => println!(
+                    "undone: {} restored, {} deleted{}",
+                    restored.len(),
+                    deleted.len(),
+                    if kept.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {} left as they are", kept.len())
                     }
-                    for p in &deleted {
-                        println!("  delete  {}", p.display());
-                    }
-                    if restored.is_empty() && deleted.is_empty() {
-                        println!("  nothing changed since the snapshot");
-                    }
-                }
+                ),
                 Reply::Error { message } => bail!("{message}"),
                 other => bail!("unexpected reply: {other:?}"),
             }
@@ -262,6 +280,41 @@ fn main() -> Result<()> {
         _ => usage(),
     }
     Ok(())
+}
+
+/// Print an undo as slated planned it. Returns its task and whether it changes nothing.
+fn show_undo(reply: Reply) -> Result<(String, bool)> {
+    match reply {
+        Reply::UndoResult {
+            task_id,
+            restored,
+            deleted,
+            note,
+            kept,
+            prompt,
+            started,
+            later_tasks,
+        } => {
+            let view = slate_proto::UndoView {
+                task_id: &task_id,
+                prompt: &prompt,
+                started,
+                later_tasks,
+                restored: &restored,
+                deleted: &deleted,
+                kept: &kept,
+                note: &note,
+            };
+            println!("undo {}", view.title(slate_proto::now_millis()));
+            for line in view.lines() {
+                println!("{line}");
+            }
+            let nothing = view.changes_nothing();
+            Ok((task_id, nothing))
+        }
+        Reply::Error { message } => bail!("{message}"),
+        other => bail!("unexpected reply: {other:?}"),
+    }
 }
 
 fn fmt_ts(ms: u64) -> String {

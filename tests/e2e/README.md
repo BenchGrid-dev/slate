@@ -18,7 +18,7 @@ SLATE_SNAPSHOT_ROOT=~/work python3 tests/e2e/slash_e2e.py ~/src/slate/target/deb
 python3 tests/e2e/gateway_e2e.py ~/src/slate/target/debug/slash
 ```
 
-With `SLATE_SNAPSHOT_ROOT` (a btrfs subvolume you own) `slash_e2e.py` works inside it and tests undo; its snapshots may need root to delete, and it prints the command. The Codex run needs a signed-in Codex and Slate's hooks in `/etc/codex/hooks.json`: on a system that does not run this tree's SlateOS, `target/debug/slate hook codex-config` prints the file to put there for the test.
+With `SLATE_SNAPSHOT_ROOT` (a btrfs subvolume you own) `slash_e2e.py` and `serve_e2e.py` work inside it and test undo (the plan, the question, and that what was made after the task stays); their snapshots may need root to delete, and they print the command. The Codex run needs a signed-in Codex and Slate's hooks in `/etc/codex/hooks.json`: on a system that does not run this tree's SlateOS, `target/debug/slate hook codex-config` prints the file to put there for the test.
 
 `gateway_e2e.py` needs Claude Code but neither a sign-in nor a key (the endpoint is the mock), and also runs on macOS.
 

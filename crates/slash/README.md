@@ -63,7 +63,7 @@ When `slated` is reachable (slash starts it if needed), every agent turn is a ta
 
 - Claude Code runs with `--permission-mode default`; a PreToolUse hook asks slated for the tier of each call. Observe and Reversible calls run without asking; the first Reversible call takes a btrfs snapshot.
 - Confirm-tier calls go to the permission tool, and slash asks you at the terminal: `[y]` once, `[a]` always for this task, `[n]` deny.
-- `/undo` rolls back what the last task changed in the directories it worked in; `/undo --preview` shows the plan first. Needs the snapshot root (your home, or `SLATE_SNAPSHOT_ROOT`) to be a btrfs subvolume you own.
+- `/undo` takes back what the last task changed in the directories it worked in (`/undo ID` another one, by its id from `/tasks`). It names the task, lists every path it would restore, delete or leave, and asks; `/undo --preview` stops after the list and `/undo --yes` does not ask. What changed after the task ended stays: a path the task changed that changed again is listed as left. Needs the snapshot root (your home, or `SLATE_SNAPSHOT_ROOT`) to be a btrfs subvolume you own.
 - `/audit` and `/tasks` show what happened.
 - `/remember <text>` stores a memory; the agent also has `remember` / `recall` / `forget` tools. Memories are shown to the agent at the start of every task.
 

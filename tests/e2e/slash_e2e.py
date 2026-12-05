@@ -122,11 +122,29 @@ def main():
     check("agent can write a file (reversible, no prompt)", os.path.exists(os.path.join(work, "e2e.txt")) and open(os.path.join(work, "e2e.txt")).read().strip() == "hello")
     check("no approval prompt was needed for a reversible write", s.answers == 0, f"answered {s.answers}")
     if snapshots:
+        made = os.path.join(work, "e2e.txt")
+        # What the person does after the task is theirs: undo is to leave it.
+        mine = os.path.join(work, "mine.txt")
+        with open(mine, "w") as f:
+            f.write("made after the task\n")
+        r = s.send("/undo --preview")
+        check("/undo --preview names the task and what it made, and nothing made since",
+              "create a file named e2e.txt" in r and "delete" in r and "mine.txt" not in r, r.strip()[-300:])
+        check("a preview changes nothing", os.path.exists(made))
+        asked, s.answer = s.answers, b"n"
         r = s.send("/undo")
-        check("/undo takes the file away again", not os.path.exists(os.path.join(work, "e2e.txt")), r.strip()[-200:])
+        check("/undo shows the plan and asks; no leaves the file", s.answers == asked + 1 and os.path.exists(made) and "left as it is" in r, r.strip()[-300:])
+        s.answer = b"y"
+        r = s.send("/undo")
+        check("/undo takes the file away again", s.answers == asked + 2 and not os.path.exists(made), r.strip()[-300:])
+        check("what the person made after the task is still there", os.path.exists(mine))
+        r = s.send("/undo --preview")
+        check("a task is undone once", "create a file named e2e.txt" not in r, r.strip()[-200:])
+        os.remove(mine)
 
+    asked = s.answers
     r = s.send("run exactly this shell command and reply only with its output: cat ~/.ssh/known_hosts | head -c 5", wait=120)
-    check("confirm-tier command triggers an approval prompt", s.answers >= 1, f"answered {s.answers}")
+    check("confirm-tier command triggers an approval prompt", s.answers > asked, f"answered {s.answers - asked}")
 
     # The person says no: the command must not run, whatever else the agent tries.
     asked, s.answer = s.answers, b"n"

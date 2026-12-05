@@ -60,7 +60,7 @@
   </tr>
   <tr>
     <td><strong>撤销不回来的操作，先问你。</strong>卡片上写明命令和原因（这里是删除快照范围之外的文件），可以选择允许、本任务内始终允许或拒绝。</td>
-    <td><strong>终端里的一个任务，以及退回去的路。</strong><code>slash</code> 在同一处接受自然语言请求和 shell 命令；<code>/undo --preview</code> 列出任务改动了什么，<code>/undo</code> 从 btrfs 快照中恢复。</td>
+    <td><strong>终端里的一个任务，以及退回去的路。</strong><code>slash</code> 在同一处接受自然语言请求和 shell 命令；<code>/undo</code> 列出任务改动了什么，询问后从 btrfs 快照中恢复。</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/installer.webp" alt="SlateOS 安装器，第 3 步（共 5 步）：连接你的 Agent"></td>
@@ -115,8 +115,8 @@ Slate 启动官方 **Claude Code** 或 **Codex** CLI，通过其无头运行接�
 | `/agent codex` | 切换至 Codex 后端；`/agent claude` 切回 Claude Code。 |
 | `/model` | 查看或切换后端模型。 |
 | `/audit` | 查看 `slated` 的近期审计记录。 |
-| `/undo --preview` | 预览最近一个可撤销任务的文件恢复计划。 |
-| `/undo` | 执行该恢复计划。 |
+| `/undo --preview` | 显示将撤销哪个任务，以及会恢复、删除或保留的每个文件。 |
+| `/undo` | 显示同一份计划并询问，确认后执行。 |
 
 桌面输入框实时显示任务进展，将受支持的审批请求呈现为按钮，并在不抢占键盘焦点的情况下展示结果。「设置」（**Super+,**）提供显示、声音、网络、记忆和 Agent 偏好配置。
 
@@ -256,7 +256,7 @@ Terminal                         Desktop prompt
 
 规则可在 `~/.config/slate/policy.toml` 中自定义；未知工具默认归为 Confirm。工具检查和执行结果通过 Agent 的 hooks 记录：Claude Code 的 hooks 在每次运行时传入，Codex 的 hooks 安装在系统级（`/etc/codex/hooks.json`，由 SlateOS 写入）。Codex 另外默认运行在它自己的沙箱里（不能联网、不能获得 root，只能写入当前目录之下）；可以在 设置 → AI 里关闭。
 
-**Undo 恢复的是已记录任务范围内的本地文件。** 它依赖用户拥有的 btrfs 子卷及成功创建的快照，默认根目录为用户主目录，也可通过 `SLATE_SNAPSHOT_ROOT` 指定。它不能撤回远程操作、消息或任意应用状态。恢复时会比较任务范围内的目录与快照，因此这些目录中的后续编辑也可能出现在恢复计划中；请先使用 `/undo --preview`。
+**Undo 恢复的是已记录任务范围内的本地文件。** 它依赖用户拥有的 btrfs 子卷及成功创建的快照，默认根目录为用户主目录，也可通过 `SLATE_SNAPSHOT_ROOT` 指定。它不能撤回远程操作、消息或任意应用状态。改动文件的任务在第一次改动前拍一张快照，结束时再拍一张，撤销只退回两者之间的变化：之后你新建或编辑的内容保持不变；任务改过、之后又被改动的文件保持原样，并在计划中列出。任务运行期间你在同一目录里做的改动算作任务的改动。`/undo` 会说明是哪个任务、列出每个路径，并在执行前询问。
 
 快照不可用时，任务仍可执行。目前的策略层不构成隔离边界；独立 Agent 身份和更强的沙箱隔离仍在路线图中。`/auto on` 会显式跳过当前会话中的 Slate 审批提示。
 

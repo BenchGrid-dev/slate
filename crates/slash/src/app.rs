@@ -244,6 +244,159 @@ impl App {
         Ok(0)
     }
 
+    /// `/undo`: show which task it is and every path, ask, and only then apply.
+    fn undo(&mut self, id: Option<String>, preview: bool, yes: bool) {
+        use slate_proto::{Reply, Request, UndoView};
+        let Some(d) = self.daemon() else {
+            say!(self, "{} slated is not available", red("error:"));
+            return;
+        };
+        let (task_id, restored, deleted, note, kept, prompt, started, later_tasks) =
+            match d.call(Request::UndoPreview { task_id: id }) {
+                Ok(Reply::UndoResult {
+                    task_id,
+                    restored,
+                    deleted,
+                    note,
+                    kept,
+                    prompt,
+                    started,
+                    later_tasks,
+                }) => (
+                    task_id,
+                    restored,
+                    deleted,
+                    note,
+                    kept,
+                    prompt,
+                    started,
+                    later_tasks,
+                ),
+                Ok(Reply::Error { message }) => {
+                    say!(self, "{} {message}", red("error:"));
+                    return;
+                }
+                Ok(other) => {
+                    say!(self, "{} unexpected reply {other:?}", red("error:"));
+                    return;
+                }
+                Err(e) => {
+                    say!(self, "{} {e:#}", red("error:"));
+                    return;
+                }
+            };
+        let view = UndoView {
+            task_id: &task_id,
+            prompt: &prompt,
+            started,
+            later_tasks,
+            restored: &restored,
+            deleted: &deleted,
+            kept: &kept,
+            note: &note,
+        };
+        let title = view.title(slate_proto::now_millis());
+        let lines = view.lines();
+        let nothing = view.changes_nothing();
+        // A question shows the plan itself (the panel's card); otherwise it is said here.
+        let asks = !preview && !nothing && !yes;
+        if !(asks && self.json) {
+            say!(self, "{} undo {title}", green("↶"));
+            for line in &lines {
+                say!(self, "{}", dim(line));
+            }
+        }
+        if preview {
+            return;
+        }
+        if asks && !self.confirm_undo(&title, &lines) {
+            say!(self, "  {}", dim("left as it is"));
+            return;
+        }
+        // Exactly the task that was shown, whatever has started since.
+        let applied = self.daemon().map(|d| {
+            d.call(Request::Undo {
+                task_id: Some(task_id),
+            })
+        });
+        match applied {
+            Some(Ok(Reply::UndoResult {
+                restored,
+                deleted,
+                kept,
+                ..
+            })) => {
+                let left = if kept.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} left as they are", kept.len())
+                };
+                say!(
+                    self,
+                    "{} undone: {} restored, {} deleted{left}",
+                    green("↶"),
+                    restored.len(),
+                    deleted.len()
+                );
+            }
+            Some(Ok(Reply::Error { message })) => say!(self, "{} {message}", red("error:")),
+            Some(Ok(other)) => say!(self, "{} unexpected reply {other:?}", red("error:")),
+            Some(Err(e)) => say!(self, "{} {e:#}", red("error:")),
+            None => say!(self, "{} slated is not available", red("error:")),
+        }
+    }
+
+    /// Ask the person whether to apply the undo they were just shown. In serve mode the
+    /// panel shows a card with the plan and waits for its answer, as for an approval.
+    fn confirm_undo(&self, title: &str, lines: &[String]) -> bool {
+        use std::io::Write;
+        if !self.json {
+            let mut out = std::io::stdout().lock();
+            let _ = write!(
+                out,
+                "  Undo this? {} yes  {} no  {} ",
+                bold("[y]"),
+                bold("[n]"),
+                cyan("›")
+            );
+            let _ = out.flush();
+            drop(out);
+            // What was typed before the question was on the screen is not an answer to it.
+            let _ =
+                nix::sys::termios::tcflush(std::io::stdin(), nix::sys::termios::FlushArg::TCIFLUSH);
+            let mut line = String::new();
+            if std::io::stdin().read_line(&mut line).is_err() {
+                return false;
+            }
+            return matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+        }
+        let id = format!("undo-{:x}", slate_proto::now_millis());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), tx);
+        self.emit(serde_json::json!({
+            "event": "approval_needed",
+            "id": id,
+            "tool": "Undo",
+            "tier": "confirm",
+            "summary": title,
+            "reason": lines.iter().map(|l| l.trim_start()).collect::<Vec<_>>().join("\n"),
+            // The card's own buttons: yes or no to exactly this, nothing to remember.
+            "confirm": "Undo",
+        }));
+        let (allow, _) = rx
+            .recv_timeout(std::time::Duration::from_secs(600))
+            .unwrap_or((false, false));
+        self.pending_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        self.emit(serde_json::json!({"event": "approval_resolved", "id": id, "allow": allow}));
+        allow
+    }
+
     fn prompt(&self) -> String {
         let cwd = self.shell.cwd();
         let shown = match dirs::home_dir() {
@@ -420,7 +573,7 @@ impl App {
                     "  /history                manual commands run in this session"
                 );
                 say!(self, "  /cd <dir>               change directory");
-                say!(self, "  /undo [--preview]       roll back the last task's file changes (needs slated + btrfs)");
+                say!(self, "  /undo [--preview] [ID]  take back what the last (or given) task changed: shows the plan and asks (needs slated + btrfs)");
                 say!(self, "  /audit [N]              recent audit entries");
                 say!(self, "  /tasks                  recent tasks");
                 say!(
@@ -535,44 +688,14 @@ impl App {
                 None
             }
             "undo" => {
-                let preview = args.contains("--preview") || args.contains("-n");
-                let id = args
-                    .split_whitespace()
+                let words: Vec<&str> = args.split_whitespace().collect();
+                let preview = words.iter().any(|a| matches!(*a, "--preview" | "-n"));
+                let yes = words.iter().any(|a| matches!(*a, "--yes" | "-y"));
+                let id = words
+                    .iter()
                     .find(|a| !a.starts_with('-'))
-                    .map(str::to_string);
-                let Some(d) = self.daemon() else {
-                    say!(self, "{} slated is not available", red("error:"));
-                    return None;
-                };
-                let req = if preview {
-                    slate_proto::Request::UndoPreview { task_id: id }
-                } else {
-                    slate_proto::Request::Undo { task_id: id }
-                };
-                match d.call(req) {
-                    Ok(slate_proto::Reply::UndoResult {
-                        task_id,
-                        restored,
-                        deleted,
-                        note,
-                    }) => {
-                        say!(self, "{} task {} ({note})", green("↶"), dim(&task_id));
-                        for p in &restored {
-                            say!(self, "  {} {}", dim("restore"), p.display());
-                        }
-                        for p in &deleted {
-                            say!(self, "  {} {}", dim("delete "), p.display());
-                        }
-                        if restored.is_empty() && deleted.is_empty() {
-                            say!(self, "  {}", dim("nothing changed since the snapshot"));
-                        }
-                    }
-                    Ok(slate_proto::Reply::Error { message }) => {
-                        say!(self, "{} {message}", red("error:"))
-                    }
-                    Ok(other) => say!(self, "{} unexpected reply {other:?}", red("error:")),
-                    Err(e) => say!(self, "{} {e:#}", red("error:")),
-                }
+                    .map(|a| a.to_string());
+                self.undo(id, preview, yes);
                 None
             }
             "audit" => {

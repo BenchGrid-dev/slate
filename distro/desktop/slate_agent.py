@@ -796,7 +796,7 @@ TOUR = [
      [], None),
     ("edit-undo-symbolic", "Undo a whole task",
      "Before the agent changes your files, SlateOS takes a snapshot. If a task went wrong, undo it as one step.",
-     ["/undo"], "In the terminal: /undo --preview shows what would come back."),
+     ["/undo"], "It shows what would come back and asks before it changes anything."),
     ("utilities-terminal-symbolic", "The terminal speaks both",
      "The terminal's shell is slash. Plain language goes to the agent; a line that starts with ! runs as a command; / is for slash itself.",
      ["!ls", "/help"], "“which of these files changed this week?”"),

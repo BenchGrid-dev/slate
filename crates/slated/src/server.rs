@@ -198,6 +198,30 @@ impl State {
         }
     }
 
+    /// A task that took a snapshot before its first change takes a second one as it
+    /// ends: what lies between the two is what undo takes back, and what the person
+    /// does afterwards is not in it.
+    fn end_snapshot(&mut self, task_id: &str) {
+        let Some(task) = self.tasks.get(task_id) else {
+            return;
+        };
+        if task.snapshot.is_none() || task.end_snapshot.is_some() {
+            return;
+        }
+        let Some(snap) = self.snapshots.as_ref() else {
+            return;
+        };
+        match snap.create(&snapshot::end_name(task_id)) {
+            Ok(info) => {
+                let _ = self
+                    .tasks
+                    .update(task_id, |t| t.end_snapshot = Some(info.path));
+            }
+            // Undo then compares with the files as they are, and says so.
+            Err(e) => slate_proto::log!("slated: no snapshot of the end of {task_id}: {e:#}"),
+        }
+    }
+
     fn send_event(&mut self, task_id: &str, ev: &Event) {
         let Some(list) = self.uis.get_mut(task_id) else {
             return;
@@ -419,6 +443,7 @@ fn dispatch(req: Request, state: &Shared) -> Reply {
                 prompt: prompt.chars().take(500).collect(),
                 cwd: cwd.clone(),
                 snapshot: None,
+                end_snapshot: None,
                 tool_calls: 0,
                 touched: vec![cwd],
                 remembered: Default::default(),
@@ -464,6 +489,7 @@ fn dispatch(req: Request, state: &Shared) -> Reply {
                 return Reply::Ok;
             }
             let _ = st.tasks.update(&task_id, |t| t.ended = Some(now_millis()));
+            st.end_snapshot(&task_id);
             // Resolve any approvals still pending for this task.
             let ids: Vec<String> = st
                 .approvals
@@ -841,6 +867,12 @@ fn run_undo(state: &Shared, task_id: Option<String>, preview: bool) -> Reply {
         };
     }
     let snap = SnapshotInfo { path };
+    // Where the task ended, if that snapshot was taken and is still there.
+    let end = task
+        .end_snapshot
+        .clone()
+        .filter(|p| p.exists())
+        .map(|path| SnapshotInfo { path });
     let scope: Vec<PathBuf> = task
         .touched
         .iter()
@@ -852,7 +884,7 @@ fn run_undo(state: &Shared, task_id: Option<String>, preview: bool) -> Reply {
             }
         })
         .collect();
-    let plan = match snapper.plan(&snap, &scope) {
+    let mut plan = match snapper.plan(&snap, end.as_ref(), &scope) {
         Ok(p) => p,
         Err(e) => {
             return Reply::Error {
@@ -860,14 +892,22 @@ fn run_undo(state: &Shared, task_id: Option<String>, preview: bool) -> Reply {
             }
         }
     };
+    if end.is_none() {
+        plan.notes.insert(
+            0,
+            "there is no snapshot of where this task ended, so everything that changed in \
+             its folders since it started is listed, whoever changed it"
+                .into(),
+        );
+    }
     let notes = if plan.notes.is_empty() {
         String::new()
     } else {
         format!("; {}", plan.notes.join("; "))
     };
+    let later_tasks = st.tasks.later_than(&task.task_id);
     if preview {
         return Reply::UndoResult {
-            task_id: task.task_id,
             restored: plan
                 .restore
                 .iter()
@@ -876,6 +916,11 @@ fn run_undo(state: &Shared, task_id: Option<String>, preview: bool) -> Reply {
                 .collect(),
             deleted: plan.delete.clone(),
             note: format!("preview{notes}"),
+            kept: plan.kept,
+            prompt: task.prompt,
+            started: task.started,
+            later_tasks,
+            task_id: task.task_id,
         };
     }
     let (restored, deleted) = match snapper.apply(&snap, &plan) {
@@ -893,16 +938,25 @@ fn run_undo(state: &Shared, task_id: Option<String>, preview: bool) -> Reply {
         session_id: None,
         kind: AuditKind::Undo,
         tool_name: None,
-        summary: format!("restored {} deleted {}", restored.len(), deleted.len()),
+        summary: format!(
+            "restored {} deleted {} left {}",
+            restored.len(),
+            deleted.len(),
+            plan.kept.len()
+        ),
         tier: None,
         decision: None,
         snapshot: Some(snap.path.display().to_string()),
     });
     Reply::UndoResult {
-        task_id: task.task_id,
         restored,
         deleted,
         note: format!("applied{notes}"),
+        kept: plan.kept,
+        prompt: task.prompt,
+        started: task.started,
+        later_tasks,
+        task_id: task.task_id,
     }
 }
 

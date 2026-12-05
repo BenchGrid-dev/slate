@@ -196,6 +196,17 @@ pub enum Reply {
         restored: Vec<PathBuf>,
         deleted: Vec<PathBuf>,
         note: String,
+        /// What the task changed that changed again after it ended: left as it is.
+        #[serde(default)]
+        kept: Vec<PathBuf>,
+        /// The task: what was asked, when it started (Unix milliseconds) and how many
+        /// tasks began after it.
+        #[serde(default)]
+        prompt: String,
+        #[serde(default)]
+        started: u64,
+        #[serde(default)]
+        later_tasks: usize,
     },
     Audit {
         entries: Vec<AuditEntry>,
@@ -392,6 +403,82 @@ pub fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// How long ago `then` was (both Unix milliseconds), in words.
+pub fn ago(then: u64, now: u64) -> String {
+    let secs = now.saturating_sub(then) / 1000;
+    let count = |n: u64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => count(secs / 60, "minute"),
+        3600..=86_399 => count(secs / 3600, "hour"),
+        _ => count(secs / 86_400, "day"),
+    }
+}
+
+/// An undo as slated answered it (`Reply::UndoResult`), for showing to the person:
+/// before it is applied, so they can say yes or no to exactly this, and afterwards.
+pub struct UndoView<'a> {
+    pub task_id: &'a str,
+    pub prompt: &'a str,
+    pub started: u64,
+    pub later_tasks: usize,
+    pub restored: &'a [PathBuf],
+    pub deleted: &'a [PathBuf],
+    pub kept: &'a [PathBuf],
+    pub note: &'a str,
+}
+
+impl UndoView<'_> {
+    /// Which task this is: what was asked, how long ago, and what has run since.
+    pub fn title(&self, now: u64) -> String {
+        let asked = self.prompt.lines().next().unwrap_or("").trim();
+        if asked.is_empty() || self.started == 0 {
+            // An older slated does not say.
+            return format!("task {}", self.task_id);
+        }
+        let mut shown: String = asked.chars().take(80).collect();
+        if asked.chars().count() > 80 {
+            shown.push('…');
+        }
+        let since = match self.later_tasks {
+            0 => String::new(),
+            1 => "; 1 task has run since".into(),
+            n => format!("; {n} tasks have run since"),
+        };
+        format!("\"{shown}\" (started {}{since})", ago(self.started, now))
+    }
+
+    /// Nothing would be, or was, restored or deleted.
+    pub fn changes_nothing(&self) -> bool {
+        self.restored.is_empty() && self.deleted.is_empty()
+    }
+
+    /// Every path with what happens to it, and what slated had to add.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![];
+        for p in self.restored {
+            out.push(format!("  restore  {}", p.display()));
+        }
+        for p in self.deleted {
+            out.push(format!("  delete   {}", p.display()));
+        }
+        for p in self.kept {
+            out.push(format!("  leave    {}", p.display()));
+        }
+        if !self.kept.is_empty() {
+            out.push("  (left as it is: changed again after the task ended)".into());
+        }
+        if self.changes_nothing() {
+            out.push("  nothing to take back".into());
+        }
+        // "preview; a note; another"
+        if let Some((_, notes)) = self.note.split_once("; ") {
+            out.push(format!("  note: {notes}"));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,5 +607,60 @@ mod tests {
             summarize_tool("Edit", &serde_json::json!({"file_path": "/a/b"})),
             "/a/b"
         );
+    }
+    #[test]
+    fn an_undo_says_which_task_and_every_path() {
+        assert_eq!(ago(0, 59_000), "just now");
+        assert_eq!(ago(0, 60_000), "1 minute ago");
+        assert_eq!(ago(0, 3 * 3_600_000 + 5), "3 hours ago");
+        assert_eq!(ago(0, 49 * 3_600_000), "2 days ago");
+        assert_eq!(ago(10, 5), "just now");
+        let restored = [PathBuf::from("a.txt")];
+        let deleted = [PathBuf::from("pdfs")];
+        let kept = [PathBuf::from("notes.txt")];
+        let mut view = UndoView {
+            task_id: "19ac-1-0",
+            prompt: "sort the files\ninto folders",
+            started: 1_000,
+            later_tasks: 2,
+            restored: &restored,
+            deleted: &deleted,
+            kept: &kept,
+            note: "preview; /tmp/x is outside the snapshot root",
+        };
+        assert_eq!(
+            view.title(181_000),
+            "\"sort the files\" (started 3 minutes ago; 2 tasks have run since)"
+        );
+        assert_eq!(
+            view.lines(),
+            [
+                "  restore  a.txt",
+                "  delete   pdfs",
+                "  leave    notes.txt",
+                "  (left as it is: changed again after the task ended)",
+                "  note: /tmp/x is outside the snapshot root",
+            ]
+        );
+        assert!(!view.changes_nothing());
+        // What an older slated answers: no request, no time.
+        view.prompt = "";
+        view.started = 0;
+        view.later_tasks = 0;
+        view.restored = &[];
+        view.deleted = &[];
+        view.kept = &[];
+        view.note = "applied";
+        assert_eq!(view.title(181_000), "task 19ac-1-0");
+        assert_eq!(view.lines(), ["  nothing to take back"]);
+        // The reply of a slated before 0.3.1 still reads.
+        let old = r#"{"result":"undo_result","task_id":"t","restored":[],"deleted":["x"],"note":"applied"}"#;
+        match serde_json::from_str::<Reply>(old).unwrap() {
+            Reply::UndoResult { kept, started, .. } => {
+                assert!(kept.is_empty());
+                assert_eq!(started, 0);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

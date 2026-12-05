@@ -547,13 +547,27 @@ class ShellWindow(Gtk.ApplicationWindow):
         return False
 
     def add_approval(self, ev):
+        # An approval of a tool call, or (with "confirm") a yes or no to something slash
+        # itself is about to do: an undo, whose plan is the reason, path by path.
+        confirm = ev.get("confirm")
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["approval"])
-        card.append(Gtk.Label(label=f"{ev.get('tool')} · {ev.get('tier')} · needs your OK", xalign=0, css_classes=["approval-title"]))
+        title = f"{ev.get('tool')} · needs your OK" if confirm else f"{ev.get('tool')} · {ev.get('tier')} · needs your OK"
+        card.append(Gtk.Label(label=title, xalign=0, css_classes=["approval-title"]))
         card.append(Gtk.Label(label=ev.get("summary", ""), xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44, css_classes=["approval-detail"]))
-        if ev.get("reason"):
+        if ev.get("reason") and confirm:
+            # All of it, however long: the list scrolls instead of being cut.
+            plan = Gtk.Label(label=ev["reason"], xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44, selectable=False, css_classes=["activity"])
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=220)
+            scroll.set_child(plan)
+            card.append(scroll)
+        elif ev.get("reason"):
             card.append(Gtk.Label(label=ev["reason"], xalign=0, wrap=True, max_width_chars=44, css_classes=["activity"]))
         row = Gtk.Box(spacing=6)
-        for text, allow, remember, css in (("Allow", True, False, "suggested-action"), ("Always this task", True, True, ""), ("Deny", False, False, "destructive-action")):
+        if confirm:
+            buttons = ((confirm, True, False, "suggested-action"), ("Cancel", False, False, ""))
+        else:
+            buttons = (("Allow", True, False, "suggested-action"), ("Always this task", True, True, ""), ("Deny", False, False, "destructive-action"))
+        for text, allow, remember, css in buttons:
             b = Gtk.Button(label=text, css_classes=[css] if css else [])
             b.connect("clicked", lambda _b, a=allow, r=remember, i=ev["id"]: self.answer(i, a, r))
             row.append(b)

@@ -13,7 +13,7 @@ Measured on the dev VM (NixOS 26.05, kernel 6.18): an unprivileged user can crea
 
 - The snapshot root must be a btrfs subvolume owned by the user. SlateOS creates every user's home as its own subvolume at install / user-creation time. On other systems, `SLATE_SNAPSHOT_ROOT` can point at a user-owned subvolume and undo covers only what is under it.
 - slated runs as the user with no extra privileges. It never calls sudo.
-- Change detection diffs the snapshot against the live tree inside the directories the task touched (size, mtime, symlink target), instead of using `find-new`.
+- Change detection diffs the snapshot against the live tree inside the directories the task touched (size, mtime, symlink target), instead of using `find-new`. (Since 0.3.1 the comparison is with a second snapshot, taken when the task ends, so that undo takes back the task's changes and not what the person did in the same directories afterwards; the live tree is then only asked whether a path is still as the task left it.)
 - Slate's own state and agent caches are never rolled back.
 
 ## Consequences

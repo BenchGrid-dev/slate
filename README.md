@@ -60,7 +60,7 @@ The repository contains both the Slate runtime and the SlateOS desktop configura
   </tr>
   <tr>
     <td><strong>What undo could not bring back is asked about first.</strong> The card shows the command and the reason (here, a deletion outside the snapshotted folder), with Allow, Always this task and Deny.</td>
-    <td><strong>A task in the terminal, and its way back.</strong> <code>slash</code> takes plain requests and shell commands in one place; <code>/undo --preview</code> lists what a task changed and <code>/undo</code> restores it from a btrfs snapshot.</td>
+    <td><strong>A task in the terminal, and its way back.</strong> <code>slash</code> takes plain requests and shell commands in one place; <code>/undo</code> lists what a task changed, asks, and restores it from a btrfs snapshot.</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/installer.webp" alt="The SlateOS installer, step 3 of 5: Connect your agent"></td>
@@ -115,8 +115,8 @@ In the terminal, the input format determines how a line is handled:
 | `/agent codex` | Switch to the Codex backend (`/agent claude` switches back). |
 | `/model` | Inspect or change the backend model. |
 | `/audit` | Inspect recent audit records from `slated`. |
-| `/undo --preview` | Preview file recovery for the most recent undoable task. |
-| `/undo` | Apply that recovery plan. |
+| `/undo --preview` | Show which task would be undone and every file it would restore, delete or leave. |
+| `/undo` | Show the same plan, ask, and apply it on a yes. |
 
 The desktop prompt streams activity, presents supported approval requests as buttons, and shows results without taking keyboard focus. Settings (**Super+,**) covers display, sound, network, memories, and agent preferences.
 
@@ -256,7 +256,7 @@ With Claude Code and `slated` connected, tool calls are classified into three po
 
 Rules can be customized in `~/.config/slate/policy.toml`; unknown tools default to Confirm. Tool checks and results are recorded through the agent's hooks: Claude Code's, given for each run, and Codex's, installed for the system (`/etc/codex/hooks.json`, which SlateOS writes). Codex additionally starts inside its own sandbox (no network, no root, writes only under the current directory); Settings, AI lifts it.
 
-**Undo restores local files within a recorded task's scope.** It requires a successful snapshot of a user-owned btrfs subvolume, normally the home directory or `SLATE_SNAPSHOT_ROOT`. It does not reverse remote actions, messages, or arbitrary application state. Recovery compares scoped directories with the snapshot, so later edits in those directories may also appear in the plan; use `/undo --preview` first.
+**Undo restores local files within a recorded task's scope.** It requires a successful snapshot of a user-owned btrfs subvolume, normally the home directory or `SLATE_SNAPSHOT_ROOT`. It does not reverse remote actions, messages, or arbitrary application state. A task that changes files is snapshotted before its first change and again when it ends, and undo takes back what changed between the two: what you made or edited afterwards stays, and a file the task changed that changed again is left as it is and named. Changes you made in the same folders while the task was running count as the task's. `/undo` names the task, lists every path and asks before it applies anything.
 
 Tasks can still run when snapshots are unavailable. The current policy layer is not an isolation boundary: a separate agent identity and stronger sandboxing remain on the roadmap. `/auto on` explicitly bypasses Slate approval prompts for the session.
 

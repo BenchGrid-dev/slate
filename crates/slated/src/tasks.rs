@@ -16,6 +16,10 @@ pub struct Task {
     pub cwd: PathBuf,
     /// Snapshot path, if one was taken for this task.
     pub snapshot: Option<PathBuf>,
+    /// The snapshot taken when the task ended, if it took one before: undo takes back
+    /// what changed between the two.
+    #[serde(default)]
+    pub end_snapshot: Option<PathBuf>,
     pub tool_calls: u32,
     /// Absolute paths the task touched (from tool inputs), for undo scoping.
     pub touched: Vec<PathBuf>,
@@ -114,6 +118,11 @@ impl TaskStore {
             .rev()
             .filter_map(|id| self.tasks.get(id))
             .find(|t| t.snapshot.as_ref().map(|p| p.exists()).unwrap_or(false) && !t.undone)
+    }
+
+    /// How many tasks began after this one.
+    pub fn later_than(&self, id: &str) -> usize {
+        self.order.iter().rev().position(|t| t == id).unwrap_or(0)
     }
 
     pub fn recent(&self, n: usize) -> Vec<TaskSummary> {
