@@ -4,8 +4,6 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 
 ## Unreleased
 
-## 0.3.2 — 2026-12-06
-
 Fixes for installing SlateOS on a PC, found on the first one it was tried on. Wi-Fi works in the live session, the installer starts by connecting to the internet, and nothing is erased before SlateOS has checked that the installation can work on this computer. An installed system changes little: this release is about the image.
 
 Upgrading from 0.3.1:
@@ -28,11 +26,15 @@ Changes since 0.3.1:
 
 Known limitations, where they differ from 0.3.1's:
 
-- No installation on real hardware has been completed yet. The one attempt (0.3.1, a Dell laptop with an Intel processor and Intel Wi-Fi) is what found the two faults above; their fixes were tested in virtual machines, with a simulated Wi-Fi card and access point and a hardware scan made to answer as on a PC.
+- One installation on real hardware has been completed: a Dell laptop with an Intel processor and Intel Wi-Fi, from the image of 0.3.2 (not released, see below) with its installer started by hand. The first attempt on that laptop, with 0.3.1, is what found the two faults above. Everything else was tested in virtual machines, with a simulated Wi-Fi card and access point and a hardware scan made to answer as on a PC.
 - Without the internet, a guest of VirtualBox, VMware, Hyper-V or Parallels cannot be installed: its hardware scan asks for that hypervisor's tools, which the image does not carry. The installer says so before it erases. With the internet they are downloaded.
 - A Wi-Fi network that wants a sign-in in the browser (a hotel's, an airport's) counts as no internet until you have signed in; the live session's Firefox can do that.
 - The ARM image was evaluated and built by the release, not installed again by hand for this release.
 - The packages are still those 0.3.0 was built with (nixos-26.05 of 2026-11-08).
+
+## 0.3.2 — not released
+
+Tagged on 2026-12-06 and never published. Its image could not be installed from the desktop: the graphical installer did not start. The two modules it shares with Settings had been copied into its package under the names the build gives source files (`<hash>-slate_agent.py`), so the program stopped at its first import; the image test installed from the console and did not notice. The first person to put that image on a stick found it. Everything 0.3.2 was to bring is in the release after it, with this fixed and with a check, when the installer is packaged and again in the image test, that it starts.
 
 ## 0.3.1 — 2026-12-05
 
