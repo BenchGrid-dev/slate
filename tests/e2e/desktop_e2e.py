@@ -56,7 +56,10 @@ def wait_for(pred, timeout=15, step=0.5):
     return None
 
 def find(m, app_id, exclude=()):
-    return next((w for w in m.windows() if w["app_id"] == app_id and w["id"] not in exclude), None)
+    # Whatever the case: Thunar's windows are "thunar" when it was started for them and
+    # "Thunar" when its daemon opened them, which it does once the desktop's files
+    # (xfdesktop) have asked it for something. slate-desktop matches the same way.
+    return next((w for w in m.windows() if w["app_id"].lower() == app_id.lower() and w["id"] not in exclude), None)
 
 
 def settled(m, app_id, exclude=(), timeout=8):
