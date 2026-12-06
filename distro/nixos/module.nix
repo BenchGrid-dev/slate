@@ -44,8 +44,9 @@ let
       Categories=System;
       EOF
     '';
-    # As packaged it finds what it imports, and reads this tree's changelog: a release
-    # whose section the window could not show is found here, not after the update.
+    # As packaged it finds what it imports, and reads this tree's changelog as the
+    # window will: a changelog without a released version, or an entry the reader
+    # trips over, stops the build and not the first login after the update.
     doInstallCheck = true;
     installCheckPhase = ''
       PYTHONPATH=${slateAgentLib} PYTHONDONTWRITEBYTECODE=1 python3 -c "
