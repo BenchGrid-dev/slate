@@ -131,6 +131,13 @@ class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
 
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        # Dark like the rest of the desktop, unless the system says light. This window
+        # opens seconds after the first login, when the settings portal may not answer
+        # yet, and libadwaita would then pick light: a white window on a dark desktop.
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
+
     def do_command_line(self, command_line):
         args = command_line.get_arguments()[1:]
         win = self.props.active_window
