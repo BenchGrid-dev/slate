@@ -289,6 +289,16 @@ let
     sleep 2
     screen
     swaymsg exec foot
+    # And what the person is to see at login, the same way: the welcome (it leaves at
+    # once when there is nothing to say) and desktop.atLogin. From an `exec` in sway's
+    # configuration these opened on whatever was focused when the configuration was
+    # read, which on some machines is the agent's screen: the welcome was there, running
+    # and unseen.
+    ${lib.concatMapStrings (command: ''
+      sleep 3
+      screen
+      swaymsg ${lib.escapeShellArg "exec ${command}"}
+    '') (lib.optional cfg.desktop.welcome "slate-welcome --first-run" ++ cfg.desktop.atLogin)}
   '';
   # The lock screen: the desktop, blurred and darkened, a large clock; Super+L. No font
   # size: swaylock-effects then sizes the time and the date from the ring, at any scale.
@@ -698,6 +708,19 @@ in
       '';
     };
 
+    desktop.atLogin = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "slateos-installer --welcome" ];
+      description = ''
+        Commands started at every login, after the first terminal, each with the focus
+        on the person's screen. This is where a window that the person has to see is
+        started from (the welcome; on the live image the installer's): sway opens a
+        window on the workspace that was focused when its command was started, and for
+        an `exec` in sway's configuration that can be the agent's unseen one.
+      '';
+    };
+
     desktop.dockFirst = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -1079,7 +1102,6 @@ in
       "slate/wallpaper-light.jpg".source = ../desktop/wallpaper-light.jpg;
       "slate/sway.d/effects.conf" = lib.mkIf cfg.desktop.effects { source = ../desktop/sway/effects.conf; };
       # After the panel, the dock and the first terminal are up.
-      "slate/sway.d/welcome.conf" = lib.mkIf cfg.desktop.welcome { text = "exec sleep 6 && slate-welcome --first-run\n"; };
       "slate/dock.json".source = dockDefaults;
       "slate/swayosd.css".source = ../desktop/swayosd/style.css;
       "slate/system-settings.json".text = builtins.toJSON {

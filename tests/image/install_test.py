@@ -304,19 +304,22 @@ def install(args):
         if status != 0 or not disk.startswith("/dev/"):
             raise Failure(f"the live system does not see the target disk:\n{out}")
         log(f"install: live system: {out.strip().splitlines()[0]}; target disk {disk}")
-        # The welcome is on the screen: the graphical installer runs in the live session
-        # (sway starts it at login). This test installs from the console, so nothing
-        # else here starts that program: the 0.3.2 draft's could not import its own
-        # modules, no window ever opened, and every installation below still passed.
+        # The welcome is on the person's screen: the graphical installer runs in the live
+        # session, and its window is where they look. This test installs from the
+        # console, so nothing else here starts that program. Two faults hid behind
+        # that: the 0.3.2 draft's installer could not import its own modules and no
+        # window ever opened; and before, on a machine whose first screen is the
+        # agent's unseen one (this one), the window opened there.
+        window = ("sudo -u slate env XDG_RUNTIME_DIR=/run/user/$(id -u slate) slate-desktop windows 2> /dev/null | tr -d ' \\n' | "
+                  "grep -o '{[^{}]*\"app_id\":\"dev.benchgrid.slate.Installer\"[^{}]*}'")
         tries = int(40 * args.patience)
-        status, out = vm.run(f"for i in $(seq 1 {tries}); do pgrep -f '[.]slateos-installer-wrapped' > /dev/null && break; sleep 3; done; "
-                             "sleep 8; echo welcome=$(pgrep -cf '[.]slateos-installer-wrapped'); "
-                             "journalctl -b --no-pager -g 'slateos-installer|ModuleNotFoundError' 2> /dev/null | tail -n 4", int(200 * args.patience) + 60)
-        if not re.search(r"welcome=[1-9]", out):
-            vm.screenshot("live.png")
-            raise Failure(f"the graphical installer is not running in the live session (its welcome opens at login):\n{out}")
+        status, out = vm.run(f"for i in $(seq 1 {tries}); do {window} | grep -q app_id && break; sleep 3; done; sleep 4; "
+                             f"echo welcome=$({window}); pgrep -cf '[.]slateos-installer-wrapped'", int(200 * args.patience) + 60)
         vm.screenshot("live.png")
-        log("install: the graphical installer runs in the live session (its welcome is open)")
+        shown = re.search(r"^welcome=(.*)$", out, re.M)
+        if not shown or '"location":"screen"' not in shown.group(1):
+            raise Failure(f"the installer's welcome is not on the person's screen in the live session:\n{out}")
+        log("install: the installer's welcome is open on the person's screen")
         # The image holds no agent program: Claude Code is not SlateOS's to hand on. It
         # names them (which version, where from) and an installation downloads them.
         # (The store path itself: the stand-in that holds its build tools,
@@ -491,7 +494,9 @@ def boot(args):
             "$(command -v claude > /dev/null && claude --version | tr ' ' _):$(command -v codex > /dev/null && codex --version | tr ' ' _); "
             # The network joined in the live session, and what the hardware scan wrote.
             "echo known=$(nmcli -t -f NAME connection show | grep -cx SlateTest):$(stat -c %a:%U /etc/NetworkManager/system-connections); "
-            "echo scan=$(grep -c updateMicrocode /etc/slateos/hardware-configuration.nix):$(grep -c qemu-guest /etc/slateos/hardware-configuration.nix)"
+            "echo scan=$(grep -c updateMicrocode /etc/slateos/hardware-configuration.nix):$(grep -c qemu-guest /etc/slateos/hardware-configuration.nix); "
+            # The first login's welcome, where the person looks (not on the agent's screen).
+            "echo seen=$(slate-desktop windows | tr -d ' \\n' | grep -o '{[^{}]*\"app_id\":\"dev.benchgrid.slate.Welcome\"[^{}]*}' | grep -c 'location\":\"screen')"
         )
         want = expected_programs(args)
         programs = (r'programs=\{"agents":\[' + ",".join(f'"{name}"' for name in want) + r"\]\}:"
@@ -519,6 +524,8 @@ def boot(args):
                 missing.append(f"the agent programs {', '.join(want) or 'none (and none on PATH)'}, in settings.json and running")
             if "known=1:700:root" not in out:
                 missing.append("the network joined in the live session (known to NetworkManager, its file root's alone)")
+            if "seen=1" not in out:
+                missing.append("the welcome on the person's screen (it opens at the first login)")
             if not re.search(r"scan=1:0" if args.pc else r"scan=0:1", out):
                 missing.append("the hardware configuration of " + ("a PC (microcode, no guest profile)" if args.pc else "a virtual machine"))
             if not missing:
@@ -526,7 +533,7 @@ def boot(args):
             if time.monotonic() > deadline:
                 raise Failure("boot: the installed system lacks " + "; ".join(missing) + f". The checks printed:\n{out}")
             time.sleep(10 * args.patience)
-        results = [line.strip() for line in out.splitlines() if line.strip()][-10:]  # after the echoed command
+        results = [line.strip() for line in out.splitlines() if line.strip()][-11:]  # after the echoed command
         log("boot: the desktop runs: " + " | ".join(results))
         time.sleep(10 * args.patience)
         vm.screenshot("desktop.png")

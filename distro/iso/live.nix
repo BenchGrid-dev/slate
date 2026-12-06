@@ -194,10 +194,9 @@ in
   # The agent programs an installation and the live session can download.
   environment.etc."slateos/agents.json".text = builtins.toJSON agentList;
   # Like other live systems: at login, a window offers to try SlateOS or install it, and
-  # the dock keeps Install SlateOS at hand.
-  environment.etc."slate/sway.d/live-installer.conf".text = ''
-    exec sleep 4 && slateos-installer --welcome
-  '';
+  # the dock keeps Install SlateOS at hand. (Started with the session's first windows,
+  # on the person's screen; an `exec` in sway's configuration can land on the agent's.)
+  services.slate.desktop.atLogin = [ "slateos-installer --welcome" ];
   services.slate.desktop.dockFirst = [ "slateos-installer.desktop" ];
   # The source the installer copies into the target, so the installed system builds the
   # same Slate package (already in the image's store) without a network fetch.
