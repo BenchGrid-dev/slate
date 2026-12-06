@@ -1077,7 +1077,7 @@ in
     environment.systemPackages = [ pkg slateosTools pkgs.btrfs-progs ] ++ cfg.agents
       ++ lib.optionals cfg.desktop.enable (with pkgs; [
         slateSettings slateWelcome slateShell slateDock slateNotify slateAskpass slateosSession slateosSessionStart slateTheme slateApps dconf
-        slateLock slateSessionMenu swayosd slateIdle slateIdleWait slateScreens slateBattery slateosSettings
+        slateLock slateLocker slateSessionMenu swayosd slateIdle slateIdleWait slateScreens slateBattery slateosSettings
         # Advanced network settings (VPN, 802.1X, static addresses), from Settings, Network.
         networkmanagerapplet
         # An app store for Flathub.

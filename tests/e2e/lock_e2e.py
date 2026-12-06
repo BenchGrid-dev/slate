@@ -219,9 +219,10 @@ def main():
     source = wrapped if os.path.exists(wrapped) else source
     python, env = gtk_of_the_session()
     missing = [n for n in ("slate-desktop", "grim", args.sway) if not shutil.which(n)]
-    if missing or not os.path.exists(source) or python is None or not windows():
-        print(f"SKIP the lock screen: needs a SlateOS session (slate-desktop, the dock), grim and a sway to nest"
-              f"{' (missing: ' + ', '.join(missing) + ')' if missing else ''}")
+    missing += [] if os.path.exists(source) else [args.locker]
+    missing += [] if python is not None and windows() else ["a running SlateOS session (its dock, slate-desktop's daemon)"]
+    if missing:
+        print(f"SKIP the lock screen: needs a SlateOS session, grim, a sway to nest and slate-locker (missing: {', '.join(missing)})")
         return 0
 
     with tempfile.TemporaryDirectory(prefix="slate-lock-") as tmp:
