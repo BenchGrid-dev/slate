@@ -4,6 +4,9 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 
 ## Unreleased
 
+- **Fonts.** Settings, Appearance has the interface font (Inter unless changed) and the Chinese font (Noto Sans CJK SC unless changed), each chosen from the fonts that are installed, with a sample of the two together. The choice is a fontconfig file of the person's own, so programs of any toolkit that ask fontconfig follow (Flatpak applications were not tried), and with it GTK's font setting, sway's title bars and the launcher. GTK4 windows follow within seconds and the panel is started again; a terminal or a browser that is open shows a new Chinese font when it is opened again, and the lock screen keeps Inter. `slate-theme font NAME`, `slate-theme chinese-font NAME` and `slate-theme fonts` do the same from a terminal. A font file put into `~/.local/share/fonts` is in the lists too.
+- **MiSans, as a download.** SlateOS does not carry Xiaomi's typeface: its licence lets everyone use it free of charge and forbids passing the font file on. Settings, Appearance, More fonts shows those terms, downloads it from Xiaomi's server (hyperos.mi.com) into `~/.local/share/fonts` and uses it for Chinese text; Remove takes it away again. Of Xiaomi's 217 MB archive only the variable font is fetched (14 MB): the archive's directory is read with ranged requests, the one member is checked against the archive's checksum. `slate-theme get-font misans` does the same.
+
 ## 0.3.3 — 2026-12-06
 
 The first release that was installed on a PC, and what that PC showed. The image can be installed on a laptop that has only Wi-Fi, and a desktop that had been used with a mouse in a window now works with a touchpad: taps, scrolling with the fingers, gestures. The dock, the notifications and the desktop itself got what daily use asked for first.

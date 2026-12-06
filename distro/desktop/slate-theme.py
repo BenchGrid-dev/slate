@@ -6,6 +6,12 @@
     slate-theme transparency on|reduced
                                     frosted translucency, or nearly opaque surfaces
                                     (for machines without a GPU, or for legibility)
+    slate-theme font NAME           the interface font ("default": Inter)
+    slate-theme chinese-font NAME   the font for Chinese text ("default": Noto Sans CJK SC)
+    slate-theme fonts               the fonts to choose from, and those to download (JSON)
+    slate-theme get-font NAME       download a font its maker gives away (misans), and
+                                    use it for Chinese
+    slate-theme remove-font NAME    remove a downloaded font
     slate-theme status              what is set
     slate-theme apply               re-apply the saved choices (used at login)
     slate-theme desktop             the wallpaper again for the screens that are there
@@ -17,6 +23,11 @@ GTK4 apps without libadwaita), sway's window colours and background, waybar's st
 colours (foot follows the portal on its own) and fuzzel. Everything is written to
 the user's own config so it survives logins and never touches /etc. The dock, the
 notifications and the Slate prompt read the saved choice (theme.json) themselves.
+
+The fonts (slate_fonts.py) are a fontconfig file of the person's, for every program,
+and on top of it what names a font itself: GTK's font setting, sway's title bars and
+fuzzel. GTK4 programs follow while they run; the panel is started again; a terminal
+or a browser that is open shows a new Chinese font when it is opened again.
 """
 import json
 import os
@@ -24,6 +35,10 @@ import shutil
 import subprocess
 import sys
 import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "../lib/slate")]
+import slate_fonts  # noqa: E402
 
 HOME = os.path.expanduser("~")
 STATE = os.path.join(HOME, ".config/slate/theme.json")
@@ -200,6 +215,96 @@ def write_ini_key(path, section, key, value):
     os.replace(path + ".tmp", path)
 
 
+STYLE_WORDS = {
+    "thin", "hairline", "ultralight", "extralight", "light", "semilight", "demilight", "book", "regular", "normal",
+    "medium", "demibold", "semibold", "bold", "ultrabold", "extrabold", "heavy", "black", "ultrablack", "extrablack",
+    "italic", "oblique", "roman", "condensed", "expanded", "ultracondensed", "extracondensed", "semicondensed",
+    "semiexpanded", "extraexpanded", "ultraexpanded", "smallcaps",
+}
+
+
+def pango_family(family):
+    """A family as Pango reads it in "FAMILY STYLE SIZE": one whose last word could be
+    a style or a size ends with a comma."""
+    last = family.split()[-1].lower().replace("-", "") if family.split() else ""
+    return family + "," if last in STYLE_WORDS or last.replace(".", "").isdigit() else family
+
+
+def fonts_of(state):
+    return state.get("font") or slate_fonts.DEFAULT_INTERFACE, state.get("chinese_font") or slate_fonts.DEFAULT_CHINESE
+
+
+def sway_font(state):
+    """The title bars' font: the sway profile's line, with the person's font in it."""
+    return f"font pango:{pango_family(fonts_of(state)[0])} SemiBold 10"
+
+
+def apply_fonts(state, chosen=False):
+    """The person's fonts: fontconfig's file for every program, and GTK's setting for
+    the interface font (the sizes are the system's, see the dconf profile). sway's
+    titles and fuzzel are written with the rest of the theme. `chosen`: a font was
+    just chosen, so going back to the system's font takes GTK's setting away; at a
+    login a setting that is not from here is left alone."""
+    interface, chinese = fonts_of(state)
+    changed = slate_fonts.write_config(interface, chinese)
+    for key, size in (("font-name", 10), ("document-font-name", 11)):
+        path = f"/org/gnome/desktop/interface/{key}"
+        if interface != slate_fonts.DEFAULT_INTERFACE:
+            name = f"{pango_family(interface)} {size}".replace("\\", "\\\\").replace("'", "\\'")
+            run(["dconf", "write", path, f"'{name}'"])
+        elif chosen:
+            run(["dconf", "reset", path])
+    if chosen or interface != slate_fonts.DEFAULT_INTERFACE:
+        swaymsg(sway_font(state))
+    if changed:
+        # GTK4 programs hear of it through the settings portal. The panel is GTK3,
+        # which does not: it starts again (a second), its unit sees to that.
+        run(["systemctl", "--user", "try-restart", "slate-panel.service"])
+
+
+def write_sway(state, wallpaper):
+    """sway's part, for the next login: window colours, the titles' font, background."""
+    os.makedirs(os.path.dirname(SWAY_D), exist_ok=True)
+    background = f'output * bg "{wallpaper}" fill'
+    lines = ["# written by slate-theme; do not edit, use `slate-theme`", *THEMES[state["theme"]]["sway"]]
+    if fonts_of(state)[0] != slate_fonts.DEFAULT_INTERFACE:
+        lines.append(sway_font(state))
+    lines.append(background)
+    with open(SWAY_D, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return background
+
+
+def write_fuzzel(state):
+    """fuzzel: the system's file with the theme's colours and icons and the person's font."""
+    t = THEMES[state["theme"]]
+    base = "/etc/xdg/fuzzel/fuzzel.ini"
+    if not os.path.exists(base):
+        return
+    # A family in a fontconfig pattern: its punctuation escaped.
+    family = "".join("\\" + c if c in "\\-:,=" else c for c in fonts_of(state)[0])
+    os.makedirs(os.path.dirname(FUZZEL_USER), exist_ok=True)
+    out, section = [], ""
+    for line in open(base):
+        if line.startswith("["):
+            section = line.strip()
+        key = line.split("=", 1)[0].strip()
+        if section == "[colors]" and key in t["fuzzel"]:
+            val = t["fuzzel"][key]
+            if key == "background" and reduced(state):
+                val = opaque(val)
+            out.append(f"{key}={val}\n")
+        elif section == "[main]" and key == "icon-theme":
+            out.append(f"icon-theme={t['icons']}\n")
+        elif section == "[main]" and key == "font" and ":" in line:
+            # The first font named is the interface's (the second draws the icons).
+            out.append(f"font={family}:{line.split('=', 1)[1].split(':', 1)[1]}")
+        else:
+            out.append(line)
+    with open(FUZZEL_USER, "w") as f:
+        f.writelines(out)
+
+
 def desktop_backdrop(state):
     """The wallpaper once more, where the desktop's files are. Xfce's desktop manager
     shows ~/Desktop on a layer of its own, above sway's background and not see-through,
@@ -229,6 +334,7 @@ def apply(state):
     covered = cover_background(wallpaper)
     apply_transparency(state)
     desktop_backdrop(state)
+    apply_fonts(state)
 
     # GTK3 reads gsettings; GTK4/libadwaita, foot and others read the portal, which reads the same keys.
     for key, val in (("color-scheme", t["color_scheme"]), ("gtk-theme", t["gtk"]), ("icon-theme", t["icons"])):
@@ -243,11 +349,7 @@ def apply(state):
 
     # sway: window colours and background, live now and in the user's config for next time
     # (the background last, see cover_background).
-    os.makedirs(os.path.dirname(SWAY_D), exist_ok=True)
-    background = f'output * bg "{wallpaper}" fill'
-    lines = ["# written by slate-theme; do not edit, use `slate-theme`", *t["sway"], background]
-    with open(SWAY_D, "w") as f:
-        f.write("\n".join(lines) + "\n")
+    background = write_sway(state, wallpaper)
     for line in t["sway"]:
         swaymsg(line)
 
@@ -276,31 +378,45 @@ def apply(state):
     import signal as _sig
     signal_processes(("foot", ".foot-wrapped", "footclient"), _sig.SIGUSR1 if state["theme"] == "dark" else _sig.SIGUSR2)
 
-    # fuzzel: same, colours section.
-    base = "/etc/xdg/fuzzel/fuzzel.ini"
-    if os.path.exists(base):
-        os.makedirs(os.path.dirname(FUZZEL_USER), exist_ok=True)
-        out, section = [], ""
-        for line in open(base):
-            if line.startswith("["):
-                section = line.strip()
-            key = line.split("=", 1)[0].strip()
-            if section == "[colors]" and key in t["fuzzel"]:
-                val = t["fuzzel"][key]
-                if key == "background" and reduced(state):
-                    val = opaque(val)
-                out.append(f"{key}={val}\n")
-            elif section == "[main]" and key == "icon-theme":
-                out.append(f"icon-theme={t['icons']}\n")
-            else:
-                out.append(line)
-        with open(FUZZEL_USER, "w") as f:
-            f.writelines(out)
+    # fuzzel: same, colours section, and the font.
+    write_fuzzel(state)
 
     # Half a second is enough for swaybg to read and draw a wallpaper.
     if covered is not None:
         time.sleep(max(0.0, covered + 0.5 - time.monotonic()))
     swaymsg(background)
+
+
+def fonts_report(state):
+    interface, chinese = slate_fonts.choices()
+    downloads = [{"id": key, "name": f["name"], "families": f["families"], "from": f["host"], "bytes": f["size"],
+                  "licence": f["licence"], "installed": slate_fonts.installed(key) is not None}
+                 for key, f in slate_fonts.DOWNLOADS.items()]
+    return {"font": fonts_of(state)[0], "chinese_font": fonts_of(state)[1],
+            "interface": [n for n, _ in interface], "chinese": [n for n, _ in chinese], "downloads": downloads}
+
+
+def set_font(state, key, name, kind):
+    """One of the two fonts, by a family's name as `slate-theme fonts` lists it."""
+    interface, chinese = slate_fonts.choices()
+    known = {n.casefold(): n for n, _ in (interface if kind == "interface" else chinese)}
+    if name == "default":
+        state.pop(key, None)
+    elif name.casefold() in known:
+        state[key] = known[name.casefold()]
+    else:
+        what = "a font for the interface" if kind == "interface" else "a font with Chinese"
+        print(f"not {what} that is installed: {name} (`slate-theme fonts` lists them)", file=sys.stderr)
+        sys.exit(1)
+
+
+def fonts_only(state):
+    """A font changed: the fonts' part of the theme, without the rest of it."""
+    save(state)
+    apply_fonts(state, chosen=True)
+    write_sway(state, wallpaper_for(state))
+    write_fuzzel(state)
+    print(json.dumps(state))
 
 
 def main():
@@ -312,6 +428,39 @@ def main():
     cmd = args[0]
     if cmd == "desktop":
         desktop_backdrop(state)
+        return
+    if cmd == "fonts":
+        print(json.dumps(fonts_report(state), ensure_ascii=False))
+        return
+    if cmd in ("font", "chinese-font"):
+        if len(args) < 2:
+            print(f"usage: slate-theme {cmd} NAME|default", file=sys.stderr)
+            sys.exit(2)
+        if cmd == "font":
+            set_font(state, "font", " ".join(args[1:]), "interface")
+        else:
+            set_font(state, "chinese_font", " ".join(args[1:]), "chinese")
+        fonts_only(state)
+        return
+    if cmd in ("get-font", "remove-font"):
+        font = slate_fonts.DOWNLOADS.get(args[1].lower()) if len(args) > 1 else None
+        if font is None:
+            print(f"usage: slate-theme {cmd} {'|'.join(slate_fonts.DOWNLOADS)}", file=sys.stderr)
+            sys.exit(2)
+        if cmd == "get-font":
+            print(f"{font['name']}, from {font['host']} ({font['size'] / 1e6:.0f} MB). {font['terms']}\n{font['licence']}", file=sys.stderr)
+            try:
+                slate_fonts.fetch(args[1].lower())
+            except Exception as e:  # noqa: BLE001
+                print(f"not downloaded: {e}", file=sys.stderr)
+                sys.exit(1)
+            state["chinese_font"] = font["families"][0]
+        else:
+            slate_fonts.remove(args[1].lower())
+            for key in ("font", "chinese_font"):
+                if state.get(key) in font["families"]:
+                    state.pop(key)
+        fonts_only(state)
         return
     if cmd in ("dark", "light"):
         state["theme"] = cmd

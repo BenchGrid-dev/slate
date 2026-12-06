@@ -23,10 +23,11 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import slate_agent  # noqa: E402
+import slate_fonts  # noqa: E402
 import slate_network  # noqa: E402
 
 SWAYD = os.path.expanduser("~/.config/slate/sway.d")
@@ -325,7 +326,7 @@ save_slash_config = slate_agent.save_slash_config
 
 
 class AppearancePage(Gtk.Box):
-    """Dark or light, and the desktop background; applied through slate-theme."""
+    """Dark or light, the desktop background and the fonts; applied through slate-theme."""
 
     def __init__(self, window):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
@@ -361,6 +362,42 @@ class AppearancePage(Gtk.Box):
         self.wall_row.add_suffix(choose)
         self.wall_row.add_suffix(reset)
         wall.add(self.wall_row)
+
+        fonts = Adw.PreferencesGroup(
+            title="Fonts",
+            description="For the whole desktop. Most windows follow within seconds; a terminal or a browser that is open "
+                        "shows a new Chinese font when it is opened again.")
+        page.add(fonts)
+        self.fonts_busy = False
+        by_name = Gtk.PropertyExpression.new(Gtk.StringObject, None, "string")
+        self.font_row = Adw.ComboRow(title="Interface font", subtitle="Menus, buttons, titles and text.",
+                                     enable_search=True, expression=by_name)
+        self.chinese_row = Adw.ComboRow(title="Chinese font", enable_search=True, expression=by_name)
+        self.font_row.connect("notify::selected", self.on_font, "font")
+        self.chinese_row.connect("notify::selected", self.on_font, "chinese-font")
+        fonts.add(self.font_row)
+        fonts.add(self.chinese_row)
+        # What the two look like together, before any window has followed.
+        self.sample = Gtk.Label(label=slate_fonts.SAMPLE, wrap=True, xalign=0, margin_top=14, margin_bottom=14,
+                                margin_start=12, margin_end=12)
+        fonts.add(Adw.PreferencesRow(child=self.sample, activatable=False, focusable=False))
+
+        more = Adw.PreferencesGroup(
+            title="More fonts",
+            description="Fonts SlateOS does not carry, downloaded from their makers. A font you put into "
+                        "~/.local/share/fonts is in the lists above too.")
+        page.add(more)
+        self.downloading = {}
+        self.download_rows = {}
+        for key, font in slate_fonts.DOWNLOADS.items():
+            row = Adw.ActionRow(title=font["name"])
+            button = Gtk.Button(valign=Gtk.Align.CENTER)
+            button.connect("clicked", self.on_download, key)
+            row.add_suffix(button)
+            more.add(row)
+            self.download_rows[key] = (row, button)
+            self.show_download(key)
+        self.fill_fonts()
 
     def wallpaper_label(self):
         w = self.state.get("wallpaper", "default")
@@ -399,12 +436,138 @@ class AppearancePage(Gtk.Box):
         dialog.open(self.window, None, done)
 
     def set_wallpaper(self, path):
-        out = run(["slate-theme", "wallpaper", path], timeout=20)
+        self.took(run(["slate-theme", "wallpaper", path], timeout=20))
+        self.wall_row.set_subtitle(self.wallpaper_label())
+
+    def took(self, out):
+        """slate-theme printed what is set now."""
         try:
             self.state = json.loads(out or "{}")
         except Exception:  # noqa: BLE001
             pass
-        self.wall_row.set_subtitle(self.wallpaper_label())
+
+    # ---- fonts ----
+
+    def fill_fonts(self):
+        """The two lists from what is installed now, what is set selected."""
+        self.fonts_busy = True
+        self.known_fonts = slate_fonts.families()
+        interface, chinese = slate_fonts.choices(self.known_fonts)
+        for row, items, current in ((self.font_row, interface, self.state.get("font") or slate_fonts.DEFAULT_INTERFACE),
+                                    (self.chinese_row, chinese, self.state.get("chinese_font") or slate_fonts.DEFAULT_CHINESE)):
+            if current not in [n for n, _ in items]:
+                # Set, and its files are gone: fontconfig passes it over meanwhile.
+                items = items + [(current, f"{current} (not installed)")]
+            row.names = [n for n, _ in items]
+            row.set_model(Gtk.StringList.new([label for _, label in items]))
+            row.set_selected(row.names.index(current))
+        self.fonts_busy = False
+        self.show_fonts()
+
+    def show_fonts(self):
+        font = self.font_row.names[self.font_row.get_selected()]
+        chinese = self.chinese_row.names[self.chinese_row.get_selected()]
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_family_new(f"{font},{chinese}"))
+        attrs.insert(Pango.attr_scale_new(1.25))
+        self.sample.set_attributes(attrs)
+        if font != chinese and self.known_fonts.get(font, {}).get("chinese"):
+            self.chinese_row.set_subtitle(f"{font} draws Chinese itself. This font is for what it lacks.")
+        else:
+            self.chinese_row.set_subtitle("For Chinese text, which the interface font does not have.")
+
+    def on_font(self, row, _pspec, command):
+        if self.fonts_busy or row.get_selected() >= len(row.names):
+            return
+        name = row.names[row.get_selected()]
+        default = slate_fonts.DEFAULT_INTERFACE if command == "font" else slate_fonts.DEFAULT_CHINESE
+        self.show_fonts()
+        self.took(run(["slate-theme", command, "default" if name == default else name], timeout=30))
+        self.fonts_changed()
+
+    @staticmethod
+    def fonts_changed():
+        """This window reads fontconfig's files again, now: other windows are told by
+        the settings portal a moment later, and the sample should not wait. Once more
+        after slate_fonts.changed() has dated the fonts folder a second time, for a
+        change that fell into the second of the last look."""
+        def look():
+            settings = Gtk.Settings.get_default()
+            settings.props.gtk_fontconfig_timestamp = (settings.props.gtk_fontconfig_timestamp + 1) & 0x7FFFFFFF
+            return False
+
+        look()
+        GLib.timeout_add_seconds(6, look)
+
+    def show_download(self, key):
+        font = slate_fonts.DOWNLOADS[key]
+        row, button = self.download_rows[key]
+        if key in self.downloading:
+            row.set_subtitle(f"Downloading from {font['host']}…")
+            button.set_label("Stop")
+        elif slate_fonts.installed(key):
+            row.set_subtitle(f"{font['about']} Installed, in your fonts folder.")
+            button.set_label("Remove")
+        else:
+            row.set_subtitle(f"{font['about']} {font['size'] / 1e6:.0f} MB, from {font['host']}.")
+            button.set_label("Download…")
+
+    def on_download(self, _button, key):
+        font = slate_fonts.DOWNLOADS[key]
+        if key in self.downloading:
+            self.downloading[key].set()
+        elif slate_fonts.installed(key):
+            self.took(run(["slate-theme", "remove-font", key], timeout=30))
+            self.fonts_changed()
+            self.fill_fonts()
+            self.show_download(key)
+        else:
+            d = Adw.AlertDialog(
+                heading=f"Download {font['name']} from {font['by']}?",
+                body=f"SlateOS does not carry {font['name']}. Settings downloads it ({font['size'] / 1e6:.0f} MB) from "
+                     f"{font['by']}'s server, {font['host']}, into your fonts folder and uses it for Chinese text.\n\n{font['terms']}")
+            d.set_extra_child(Gtk.LinkButton(uri=font["licence"], label=f"The licence, at {font['host']}"))
+            d.add_response("cancel", "Cancel")
+            d.add_response("ok", "Download")
+            d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+            d.set_default_response("ok")
+            d.set_close_response("cancel")
+            d.connect("response", lambda _d, response: self.download(key) if response == "ok" else None)
+            d.present(self.window)
+
+    def download(self, key):
+        font = slate_fonts.DOWNLOADS[key]
+        row, _button = self.download_rows[key]
+        self.downloading[key] = stop = threading.Event()
+        self.show_download(key)
+        shown = [0.0]
+
+        def progress(done, total):
+            if time.monotonic() - shown[0] > 0.2 or done >= total:
+                shown[0] = time.monotonic()
+                GLib.idle_add(lambda: (row.set_subtitle(f"Downloading from {font['host']}… {done * 100 // max(total, 1)}%"), False)[1])
+
+        def work():
+            slate_fonts.fetch(key, progress, stop.is_set)
+            # One click: downloaded, and in use for Chinese.
+            return run(["slate-theme", "chinese-font", font["families"][0]], timeout=30)
+
+        def done(result):
+            self.downloading.pop(key, None)
+            if isinstance(result, slate_fonts.Stopped):
+                pass
+            elif isinstance(result, Exception):
+                err = Adw.AlertDialog(heading=f"{font['name']} was not downloaded",
+                                      body=f"{result}\n\nNothing was changed. It needs the internet, and {font['host']} to answer.")
+                err.add_response("ok", "OK")
+                err.present(self.window)
+            else:
+                self.took(result)
+            self.fonts_changed()
+            self.fill_fonts()
+            self.show_download(key)
+
+        in_thread(work, done)
 
 
 # ---- shared helpers for the hardware pages ----------------------------------------

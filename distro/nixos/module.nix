@@ -8,11 +8,12 @@ let
   cfg = config.services.slate;
   pkg = cfg.package;
   # What Settings, the welcome and the installer share: the agent's connection (its
-  # form, the provider file) and the tutorial, and joining a network.
+  # form, the provider file) and the tutorial, joining a network, and the fonts.
   slateAgentLib = pkgs.runCommand "slate-agent-lib" { } ''
     mkdir -p $out
     cp ${../desktop/slate_agent.py} $out/slate_agent.py
     cp ${../desktop/slate_network.py} $out/slate_network.py
+    cp ${../desktop/slate_fonts.py} $out/slate_fonts.py
   '';
   # The first minutes: connect the agent when that is still missing, then the tutorial.
   slateWelcome = pkgs.stdenv.mkDerivation {
@@ -67,6 +68,16 @@ let
       StartupWMClass=dev.benchgrid.slate.Settings
       Categories=Settings;System;
       EOF
+    '';
+    # As packaged it finds what it imports (the modules it shares with the welcome,
+    # the installer and slate-theme).
+    doInstallCheck = true;
+    installCheckPhase = ''
+      PYTHONPATH=${slateAgentLib} PYTHONDONTWRITEBYTECODE=1 python3 -c "
+      import importlib.machinery, importlib.util
+      loader = importlib.machinery.SourceFileLoader('settings', '$out/bin/.slate-settings-wrapped')
+      loader.exec_module(importlib.util.module_from_spec(importlib.util.spec_from_loader('settings', loader)))
+      "
     '';
     meta.mainProgram = "slate-settings";
   };
@@ -498,7 +509,7 @@ let
       "Shut Down") close_all "Shut down" && exec systemctl poweroff ;;
     esac
   '';
-  # The appearance switch (dark / light / wallpaper); plain Python, no toolkit.
+  # The appearance switch (dark / light / wallpaper / fonts); plain Python, no toolkit.
   slateTheme = pkgs.stdenv.mkDerivation {
     pname = "slate-theme";
     version = pkg.version;
@@ -506,10 +517,16 @@ let
     dontUnpack = true;
     buildInputs = [ pkgs.python3 ];
     installPhase = ''
-      mkdir -p $out/bin
+      mkdir -p $out/bin $out/lib/slate
       cp $src $out/bin/slate-theme
+      cp ${../desktop/slate_fonts.py} $out/lib/slate/slate_fonts.py
       chmod +x $out/bin/slate-theme
       patchShebangs $out/bin/slate-theme
+    '';
+    # As packaged it finds what it imports (it runs at every login).
+    doInstallCheck = true;
+    installCheckPhase = ''
+      HOME=$TMPDIR PYTHONDONTWRITEBYTECODE=1 $out/bin/slate-theme status > /dev/null
     '';
     meta.mainProgram = "slate-theme";
   };
