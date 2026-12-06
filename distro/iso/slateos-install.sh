@@ -17,6 +17,12 @@
 # Layout: GPT, 512 MiB EFI system partition, the rest btrfs (inside LUKS2 with --encrypt)
 # with subvolumes @ (root), @nix, @home, and @home/<user> owned by the user, which is
 # what Slate's snapshots and undo need. Everything on the disk is erased.
+#
+# Before that, everything that can be known beforehand is asked ("checking this
+# computer"): that it started in UEFI mode, whether the internet answers, and that the
+# system this computer's hardware calls for can be worked out and, without the
+# internet, made from this medium alone. An installation that would fail says so while
+# the disk still holds what it held.
 set -euo pipefail
 
 disk="" user="" host="slateos" tz="UTC" dry=0 yes=0 hash="" encrypt=0 passfile="" apps="full" homefiles="" agents="auto"
@@ -74,6 +80,126 @@ if [ "$encrypt" = 1 ]; then
   [ -n "$passphrase" ] || { echo "empty disk passphrase" >&2; exit 1; }
 fi
 
+# The live image provides both; SLATEOS_SRC and SLATEOS_TEMPLATE point elsewhere (tests).
+src=${SLATEOS_SRC:-/etc/slateos/src}
+template=${SLATEOS_TEMPLATE:-/etc/slateos/template.nix}
+luks=""
+if [ "$encrypt" = 1 ]; then
+  # SSDs keep their speed: TRIM passes through (it reveals which blocks are free).
+  luks='boot.initrd.luks.devices."slateos".allowDiscards = true;'
+fi
+# settings.json: what Settings chooses for the whole system, the agent programs first.
+write_settings() { local dir="$1"; shift; jq -n '{agents: $ARGS.positional}' --args "$@" > "$dir/settings.json"; }
+# describe DIR NAME...: the system's description in DIR, all but the scan of the
+# hardware (hardware-configuration.nix): the source, the configuration with the
+# person's answers, and the agent programs.
+describe() {
+  local dir="$1"; shift
+  # -H: on the live image the source is a symlink into the store; copy what it points to.
+  cp -rH "$src" "$dir/slate"
+  chmod -R u+w "$dir/slate"
+  sed -e "s|@USER@|$user|g" -e "s|@HOST@|$host|g" -e "s|@TZ@|$tz|g" -e "s|@HASH@|$hash|g" \
+    -e "s|@APPS@|$apps|g" -e "s|@LUKS@|$luks|g" \
+    "$template" > "$dir/configuration.nix"
+  write_settings "$dir" "$@"
+}
+refuse() { echo "Not installed, and nothing on $disk was changed: $*" >&2; exit 1; }
+
+echo "== checking this computer"
+# The installed system starts through systemd-boot, which a computer started the old
+# way (BIOS, "legacy", CSM) cannot install or use.
+[ -d /sys/firmware/efi ] || refuse "this computer started in legacy (BIOS) mode, and SlateOS starts with UEFI. Start the installation medium in UEFI mode (the firmware's boot menu names it with UEFI) and install again."
+
+# Does the internet answer? The place nearly everything comes from is asked; a network
+# that is connected and leads nowhere (a sign-in page, no route) counts as none.
+online_check=${SLATEOS_ONLINE_CHECK:-https://cache.nixos.org/nix-cache-info}
+online=0
+if curl -fsS -o /dev/null --head --max-time 15 "$online_check" 2>/dev/null; then online=1; fi
+
+# The agent programs: the ones the live session holds already are copied; the others
+# are downloaded, when the place they come from answers. Asking first is quick; a
+# download that cannot start would keep Nix waiting for minutes.
+list=${SLATEOS_AGENTS:-/etc/slateos/agents.json}
+want=()
+case "$agents" in
+  none) ;;
+  auto) if [ -r "$list" ]; then mapfile -t want < <(jq -r 'keys[]' "$list"); fi ;;
+  *) IFS=, read -r -a want <<< "$agents" ;;
+esac
+programs=() downloads=0
+for name in "${want[@]}"; do
+  out="" check=""
+  if [ -r "$list" ]; then
+    out=$(jq -r --arg n "$name" '.[$n].out // empty' "$list")
+    check=$(jq -r --arg n "$name" '.[$n].check // empty' "$list")
+  fi
+  if [ -n "$out" ] && nix-store --check-validity "$out" 2>/dev/null; then
+    programs+=("$name")   # the live session downloaded it
+  elif [ "$online" = 1 ] && { [ -z "$check" ] || curl -fsS -o /dev/null --head --max-time 15 "$check"; }; then
+    programs+=("$name")
+    downloads=1
+  elif [ "$online" = 1 ]; then
+    from=${check#*://}
+    echo "$name cannot be downloaded now (${from%%/*} does not answer): installing without it"
+  fi
+done
+if [ "$online" = 0 ]; then
+  from=${online_check#*://}
+  echo "The internet does not answer (${from%%/*}): installing from this medium alone."
+  [ "$apps" = minimal ] || refuse "the everyday applications are downloaded, and the internet does not answer. Connect this computer (a cable, Wi-Fi, a phone's USB tethering), or install the minimal applications (--apps minimal)."
+fi
+
+# The system for this computer, worked out before the disk is touched: the same
+# description the installation will build from, with the scan of this computer's
+# hardware and the disk as the installation lays it out. The scan is what differs
+# from one computer to the next (a PC's processor wants its microcode, a guest of
+# another hypervisor its tools), and what the image was not made with has to be
+# downloaded.
+plan=$(mktemp -d)
+trap 'rm -rf "$plan"' EXIT
+describe "$plan" "${programs[@]}"
+nixos-generate-config --show-hardware-config --no-filesystems > "$plan/scan.nix"
+root_device=/dev/disk/by-label/slateos unlock=""
+if [ "$encrypt" = 1 ]; then
+  root_device=/dev/mapper/slateos
+  unlock='boot.initrd.luks.devices."slateos".device = "/dev/disk/by-label/slateos-luks";'
+fi
+cat > "$plan/hardware-configuration.nix" <<SCAN
+{
+  imports = [ ./scan.nix ];
+  fileSystems."/" = { device = "$root_device"; fsType = "btrfs"; options = [ "subvol=@" ]; };
+  fileSystems."/nix" = { device = "$root_device"; fsType = "btrfs"; options = [ "subvol=@nix" ]; };
+  fileSystems."/home" = { device = "$root_device"; fsType = "btrfs"; options = [ "subvol=@home" ]; };
+  fileSystems."/boot" = { device = "/dev/disk/by-label/BOOT"; fsType = "vfat"; };
+  $unlock
+}
+SCAN
+# Without the internet no binary cache is asked: each would be waited for in turn.
+asked=()
+[ "$online" = 1 ] || asked=(--option substituters "")
+# (The configuration is named the way nixos-install will name it: NIXOS_CONFIG.)
+if ! NIXOS_CONFIG="$plan/configuration.nix" nix-build '<nixpkgs/nixos>' -A system --no-out-link --dry-run \
+    --option flake-registry "" "${asked[@]}" > "$plan/log" 2>&1; then
+  tail -n 40 "$plan/log"
+  refuse "the system for this computer could not be worked out (the messages above say where it stopped)."
+fi
+if [ "$online" = 0 ]; then
+  # What is not on the medium would be built here, and what is built from a download
+  # (a fixed-output derivation: a source archive, a firmware file) cannot be.
+  mapfile -t tobuild < <(sed -n 's|^ *\(/nix/store/[^ ]*\.drv\)$|\1|p' "$plan/log")
+  missing=()
+  for drv in "${tobuild[@]}"; do
+    if [ -n "$(nix-store -q --binding outputHash "$drv" 2>/dev/null)" ]; then missing+=("$drv"); fi
+  done
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "This computer's system takes ${#missing[@]} downloads that are not on the installation medium, among them:"
+    printf '%s\n' "${missing[@]}" | sed -e 's|^/nix/store/[a-z0-9]*-|  |' -e 's|\.drv$||' | head -n 12
+    refuse "this computer's hardware needs software that is not on the installation medium, and the internet does not answer. Connect it (a cable, Wi-Fi, a phone's USB tethering) and install again."
+  fi
+fi
+rm -rf "$plan"
+trap - EXIT
+
 part() { if [[ "$disk" == *[0-9] ]]; then echo "${disk}p$1"; else echo "${disk}$1"; fi; }
 # What an earlier attempt left mounted or open would keep the disk busy.
 umount -R /mnt 2>/dev/null || true
@@ -110,56 +236,12 @@ mount -o "subvol=@home,$opts" "$root" /mnt/home
 mount "$(part 1)" /mnt/boot
 
 echo "== configuration"
-# The live image provides both; SLATEOS_SRC and SLATEOS_TEMPLATE point elsewhere (tests).
-src=${SLATEOS_SRC:-/etc/slateos/src}
-template=${SLATEOS_TEMPLATE:-/etc/slateos/template.nix}
 mkdir -p /mnt/etc/slateos
 # nixos-generate-config sees the LUKS container under the root and adds it to the
 # initrd (boot.initrd.luks.devices) in hardware-configuration.nix.
 nixos-generate-config --root /mnt --dir /mnt/etc/slateos >/dev/null
-# -H: on the live image the source is a symlink into the store; copy what it points to.
-cp -rH "$src" /mnt/etc/slateos/slate
-chmod -R u+w /mnt/etc/slateos/slate
-luks=""
-if [ "$encrypt" = 1 ]; then
-  # SSDs keep their speed: TRIM passes through (it reveals which blocks are free).
-  luks='boot.initrd.luks.devices."slateos".allowDiscards = true;'
-fi
-sed -e "s|@USER@|$user|g" -e "s|@HOST@|$host|g" -e "s|@TZ@|$tz|g" -e "s|@HASH@|$hash|g" \
-  -e "s|@APPS@|$apps|g" -e "s|@LUKS@|$luks|g" \
-  "$template" > /mnt/etc/slateos/configuration.nix
+describe /mnt/etc/slateos "${programs[@]}"
 ln -sfn /etc/slateos /mnt/etc/nixos
-
-# The agent programs: the ones the live session holds already are copied; the others
-# are downloaded, when the place they come from answers. Asking first is quick; a
-# download that cannot start would keep Nix waiting for minutes.
-list=${SLATEOS_AGENTS:-/etc/slateos/agents.json}
-want=()
-case "$agents" in
-  none) ;;
-  auto) if [ -r "$list" ]; then mapfile -t want < <(jq -r 'keys[]' "$list"); fi ;;
-  *) IFS=, read -r -a want <<< "$agents" ;;
-esac
-programs=() downloads=0
-for name in "${want[@]}"; do
-  out="" check=""
-  if [ -r "$list" ]; then
-    out=$(jq -r --arg n "$name" '.[$n].out // empty' "$list")
-    check=$(jq -r --arg n "$name" '.[$n].check // empty' "$list")
-  fi
-  if [ -n "$out" ] && nix-store --check-validity "$out" 2>/dev/null; then
-    programs+=("$name")   # the live session downloaded it
-  elif [ -z "$check" ] || curl -fsS -o /dev/null --head --max-time 15 "$check"; then
-    programs+=("$name")
-    downloads=1
-  else
-    host=${check#*://}
-    echo "$name cannot be downloaded now (${host%%/*} does not answer): installing without it"
-  fi
-done
-# settings.json: what Settings chooses for the whole system, the agent programs first.
-write_settings() { jq -n '{agents: $ARGS.positional}' --args "$@" > /mnt/etc/slateos/settings.json; }
-write_settings "${programs[@]}"
 
 if [ "$dry" = 1 ]; then
   echo "== dry run: stopping before nixos-install; the target is mounted under /mnt"
@@ -201,8 +283,17 @@ if ! build "$fallback"; then
   # the image, and the programs can come later.
   echo "== the installation with the agent programs did not finish; installing without them"
   programs=()
-  write_settings
+  write_settings /mnt/etc/slateos
   build true
+fi
+# The networks joined in this session go along, Wi-Fi passwords included: the new system
+# connects where this one did, which is where it downloads its agent's programs and
+# reaches a model. NetworkManager keeps them as files only root can read, and they stay so.
+known=/etc/NetworkManager/system-connections
+if [ -n "$(ls -A "$known" 2>/dev/null)" ]; then
+  install -d -m 700 "/mnt$known"
+  cp -a "$known"/. "/mnt$known"/
+  echo "The networks joined here (Wi-Fi and its passwords) are known to the new system."
 fi
 if [ -n "$homefiles" ] && [ -d "$homefiles" ]; then
   # Modes are kept (the agent's key is readable by its owner alone); the owner is set below.
