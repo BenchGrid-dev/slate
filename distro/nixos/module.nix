@@ -379,14 +379,23 @@ let
     meta.mainProgram = "slate-locker";
   };
   # What keeps a lock screen up while the session is locked: SlateOS's, and should that
-  # not take the lock or die while it holds it (the compositor then keeps the screens
-  # locked, with nothing to type a password into), swaylock in its place, which takes
-  # over a lock left behind. `--idle` (the idle timer): input in the first five seconds
+  # not take the lock within ten seconds or die while it holds it (the compositor then
+  # keeps the screens locked, with nothing to type a password into), swaylock in its
+  # place, which takes over a lock left behind. `--idle` (the idle timer): input in the first five seconds
   # dismisses SlateOS's unasked. The stand-in has no such seconds: it may come hours
   # into a lock.
   slateLockScreens = pkgs.writeShellScript "slate-lock-screens" ''
     run="''${XDG_RUNTIME_DIR:-/tmp}"
-    ${slateLocker}/bin/slate-locker "$@" && exit 0
+    ${slateLocker}/bin/slate-locker "$@" &
+    locker=$!
+    # Locked within ten seconds, or it is not going to be.
+    for _ in $(seq 1 100); do
+      [ -e "$run/slate-lock.ready" ] && break
+      kill -0 $locker 2> /dev/null || break
+      sleep 0.1
+    done
+    [ -e "$run/slate-lock.ready" ] || kill -9 $locker 2> /dev/null
+    wait $locker && exit 0
     ${swaylockPatched}/bin/swaylock --daemonize \
       --screenshots --effect-blur 14x4 --effect-vignette 0.35:0.65 --fade-in 0.25 \
       --clock --timestr "%H:%M" --datestr "%A, %-d %B" --font "Inter Display" \
@@ -409,7 +418,8 @@ let
     ${pkgs.util-linux}/bin/flock -n 9 || exit 0
     rm -f "$run/slate-lock.ready"
     ${pkgs.util-linux}/bin/setsid -f ${slateLockScreens} "$@" > /dev/null 2>&1
-    for _ in $(seq 1 80); do
+    # Longer than the lock screen is given to lock, and its stand-in after it.
+    for _ in $(seq 1 150); do
       [ -e "$run/slate-lock.ready" ] && exit 0
       sleep 0.1
     done
