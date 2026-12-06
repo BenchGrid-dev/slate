@@ -196,12 +196,15 @@ in
   system.extraDependencies = [ nixpkgs.outPath installed.config.system.build.toplevel ]
     # And what the files that remain are made with. For the large ones, everything
     # their counterparts in that system were built from (install-info for the system
-    # path's info directory, the initrd's tools, …); for the small ones, the tools a
-    # dry run of an installation asked a binary cache for.
-    ++ (with installed.config.system; [ build.toplevel.inputDerivation path.inputDerivation build.etc.inputDerivation build.initialRamdisk.inputDerivation ])
-    # And what a PC's scan adds to that system: what it runs, and what goes into its
-    # initrd (the microcode is in front of the archive, not something it refers to).
-    ++ lib.concatMap (pc: with pc.config.system; [ build.toplevel build.initialRamdisk.inputDerivation ]) onPCs
+    # path's info directory, …); for the small ones, the tools a dry run of an
+    # installation asked a binary cache for. Not the initrd's: nixpkgs discards an
+    # initrd's references (unsafeDiscardReferences) and its input derivation's with
+    # them, so that one brings nothing along. The tools an initrd is made with come
+    # with nixpkgs' installer profile.
+    ++ (with installed.config.system; [ build.toplevel.inputDerivation path.inputDerivation build.etc.inputDerivation ])
+    # And what a PC's scan adds to that system: what it runs, and the microcode, which
+    # is a file put in front of the initrd and so has to be named itself.
+    ++ lib.concatMap (pc: [ pc.config.system.build.toplevel ] ++ pc.config.boot.initrd.prepend) onPCs
     ++ (with pkgs; [ lndir makeShellWrapper findXMLCatalogs kmod.dev nukeReferences remarshal libxslt.bin ])
     # And what putting an agent program together takes besides the program itself
     # (the tools of its recipe, and of the download's), so that only the one file
