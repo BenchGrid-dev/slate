@@ -16,7 +16,9 @@ lock screen is killed the compositor keeps the screens locked until another one 
 taken over and been given the password.
 
 What is on the screen is asked of the nested compositor (grim, one pixel): its
-desktop is one colour, so anything else there is a lock.
+desktop is one colour, so anything else there is a lock. It has two screens, the
+window and one without a window, and gets a third while it is locked: every screen
+must be covered, a screen the lock leaves out shows what is on it.
 
 SwayFX needs a GPU of its own for a second instance. On a machine without one (the
 dev VM), give an upstream sway and the software renderer:
@@ -115,8 +117,9 @@ class Nested:
             f.write(DRIVER)
         real = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
         parent = os.environ.get("WAYLAND_DISPLAY", "wayland-1")
+        # The window, and a headless backend for screens that need no window.
         start = {"XDG_RUNTIME_DIR": self.run, "WAYLAND_DISPLAY": parent if parent.startswith("/") else os.path.join(real, parent),
-                 "WLR_BACKENDS": "wayland", "WLR_LIBINPUT_NO_DEVICES": "1"}
+                 "WLR_BACKENDS": "headless,wayland", "WLR_LIBINPUT_NO_DEVICES": "1"}
         if renderer:
             start["WLR_RENDERER"] = renderer
         before = set(windows())
@@ -132,16 +135,36 @@ class Nested:
                          "GTK_A11Y": "none", "NO_AT_BRIDGE": "1"})
         self.ready = os.path.join(self.run, "slate-lock.ready")
 
-    def pixel(self):
-        """The colour at one place of the nested screen, or None."""
+    def sway(self, *args):
+        sock = next((os.path.join(self.run, n) for n in os.listdir(self.run) if n.startswith("sway-ipc.")), "")
+        return out(["swaymsg", "-s", sock, *args], env=self.env)
+
+    def screens(self):
+        """Where each nested screen starts, from the left."""
         try:
-            data = subprocess.run(["grim", "-t", "ppm", "-g", "20,20 1x1", "-"], capture_output=True, timeout=20, env=self.env).stdout
+            return sorted(o["rect"]["x"] for o in json.loads(self.sway("-t", "get_outputs") or "[]"))
+        except (ValueError, KeyError):
+            return []
+
+    def pixel(self, x=0):
+        """The colour at one place of a nested screen (the one that starts at x), or None."""
+        try:
+            data = subprocess.run(["grim", "-t", "ppm", "-g", f"{x + 20},20 1x1", "-"], capture_output=True, timeout=20, env=self.env).stdout
         except (OSError, subprocess.SubprocessError):
             return None
         return tuple(data[-3:]) if len(data) >= 3 else None
 
     def desktop_shows(self):
         return self.pixel() == DESKTOP
+
+    def covered(self):
+        """Whether the lock screen is drawn on every screen: the same picture on each
+        (a locked screen its program has not reached is black, one it left is red)."""
+        colours = [self.pixel(x) for x in self.screens()]
+        first = colours[0] if colours else None
+        same = first not in (None, DESKTOP, UNCOVERED, (0, 0, 0)) and all(
+            c is not None and max(abs(a - b) for a, b in zip(c, first)) <= 4 for c in colours)
+        return same, colours
 
     def lock(self, *args):
         return subprocess.Popen([self.python, self.driver, self.source, *args], env=self.env,
@@ -212,6 +235,11 @@ def main():
             first = nest.lock()
             check("the lock screen says when the session is locked", nest.locked())
             check("… and the desktop is not on the screen", not nest.desktop_shows(), str(nest.pixel()))
+            ok, colours = nest.covered()
+            check("it covers every screen", ok and len(colours) >= 2, f"{len(colours)} screens: {colours}")
+            nest.sway("create_output")
+            ok, more = wait_for(lambda: (lambda r: r if r[0] and len(r[1]) > len(colours) else None)(nest.covered()), 8) or nest.covered()
+            check("… and one that is added while it is locked", ok and len(more) > len(colours), f"{len(more)} screens: {more}")
             try:
                 name = open(f"/proc/{first.pid}/comm").read().strip()
             except OSError:

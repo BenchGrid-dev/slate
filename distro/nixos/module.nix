@@ -396,8 +396,18 @@ let
     done
     [ -e "$run/slate-lock.ready" ] || kill -9 $locker 2> /dev/null
     wait $locker && exit 0
+    # Over the wallpaper, not over a picture of the screens: locked without a lock
+    # screen, they show the compositor's plain colour.
+    theme="$HOME/.config/slate/theme.json"
+    wall=$(${pkgs.jq}/bin/jq -r '.wallpaper // "default"' "$theme" 2> /dev/null)
+    case "$wall" in
+      /*) [ -r "$wall" ] && [ "$wall" != /etc/slate/wallpaper.png ] || wall="" ;;
+      *) wall="" ;;
+    esac
+    [ -n "$wall" ] || wall="/etc/slate/wallpaper-$(${pkgs.jq}/bin/jq -r '.theme // "dark"' "$theme" 2> /dev/null || echo dark).jpg"
+    [ -r "$wall" ] || wall=/etc/slate/wallpaper-dark.jpg
     ${swaylockPatched}/bin/swaylock --daemonize \
-      --screenshots --effect-blur 14x4 --effect-vignette 0.35:0.65 --fade-in 0.25 \
+      --image "$wall" --effect-blur 14x4 --effect-vignette 0.35:0.65 --fade-in 0.25 \
       --clock --timestr "%H:%M" --datestr "%A, %-d %B" --font "Inter Display" \
       --indicator --indicator-idle-visible --indicator-radius 120 --indicator-thickness 4 \
       --inside-color 00000040 --inside-clear-color 00000040 --inside-ver-color 00000040 --inside-wrong-color 00000040 \
