@@ -41,7 +41,7 @@
 
 本仓库同时包含 Slate 运行时与 SlateOS 桌面配置。你可以先体验对话式 shell，也可以部署完整桌面。
 
-> **项目状态：** Pre-alpha · 当前版本 **0.3.1**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，真机上目前只在一台 PC 上装成过。当前能力边界见[项目状态](#项目状态)。
+> **项目状态：** Pre-alpha · 当前版本 **0.3.3**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，真机上目前只在一台 PC 上装成过。当前能力边界见[项目状态](#项目状态)。
 
 ## 界面一览
 
@@ -135,18 +135,18 @@ Slate 启动官方 **Claude Code** 或 **Codex** CLI，通过其无头运行接�
 1. 下载镜像的两个部分和对应的 `.sha256`，合并后校验（release 的单个文件不能超过 2 GiB，所以分成两部分）：
 
    ```sh
-   cat slateos-0.3.1-x86_64-linux.iso.part1 slateos-0.3.1-x86_64-linux.iso.part2 > slateos-0.3.1-x86_64-linux.iso
-   sha256sum -c slateos-0.3.1-x86_64-linux.iso.sha256    # macOS：shasum -a 256 -c
+   cat slateos-0.3.3-x86_64-linux.iso.part1 slateos-0.3.3-x86_64-linux.iso.part2 > slateos-0.3.3-x86_64-linux.iso
+   sha256sum -c slateos-0.3.3-x86_64-linux.iso.sha256    # macOS：shasum -a 256 -c
    ```
 
-   Windows 上：`copy /b slateos-0.3.1-x86_64-linux.iso.part1+slateos-0.3.1-x86_64-linux.iso.part2 slateos-0.3.1-x86_64-linux.iso`。ARM 版把 `x86_64` 换成 `aarch64` 即可。
+   Windows 上：`copy /b slateos-0.3.3-x86_64-linux.iso.part1+slateos-0.3.3-x86_64-linux.iso.part2 slateos-0.3.3-x86_64-linux.iso`。ARM 版把 `x86_64` 换成 `aarch64` 即可。
 2. 把镜像挂到虚拟机的光驱上，或写入 4 GB 以上的 U 盘。虚拟机需以 UEFI 方式启动，磁盘不小于 20 GB；发布前的测试使用 4 核、6 GB 内存和 32 GB 磁盘。
 3. 从镜像启动。桌面出现后会给出 **Try SlateOS** 和 **Install SlateOS** 两个选择；安装之前，电脑上的任何内容都不会被改动。
 4. 安装器的第一步是联网：列出附近的 Wi-Fi，输入密码即可加入；插网线或用手机 USB 共享网络也可以。随后依次询问磁盘、账户、Agent 如何连接模型、应用集合以及是否加密磁盘。镜像不含任何 Agent 程序，安装过程会下载 Claude Code 和 Codex。没有网络时仍可安装，但只有最小应用集合，并且在首次联网启动之前没有 Agent。
 
 安装前请了解：
 
-- SlateOS 处于 pre-alpha 阶段，目前只在虚拟机中安装和启动过（x86_64 使用 QEMU/KVM，ARM 使用 QEMU）。**建议在虚拟机里体验。**真机上目前只在一台 PC（Intel 处理器和 Intel 无线网卡的 Dell 笔记本）上装成过；在那台机器上用 0.3.1 的第一次尝试暴露的问题，已在 0.3.3 修复。
+- SlateOS 处于 pre-alpha 阶段。它在虚拟机中安装和启动过（x86_64 使用 QEMU/KVM，ARM 使用 QEMU），真机上目前只在一台 PC（Intel 处理器和 Intel 无线网卡的 Dell 笔记本）上装成过；在那台机器上用 0.3.1 的第一次尝试暴露的问题，已在 0.3.3 修复。**仍然建议先在虚拟机里体验。**
 - 安装器会占用并清空你选择的整块磁盘，不支持与其他系统并存。清空之前它会先检查这台电脑能否装成：是否以 UEFI 方式启动，硬件所需的软件能否从网络取得或已在镜像中。
 - 电脑需以 UEFI 方式启动，并关闭 Secure Boot。TPM 不必关闭：SlateOS 不使用它，加密磁盘在每次开机时询问口令。
 - 驱动来自 NixOS 26.05 及可再分发固件：Intel 和 AMD 的显卡、常见的 Wi-Fi 与蓝牙芯片预期可用。NVIDIA 显卡使用开源驱动（nouveau），SlateOS 尚未在其上测试；需要非自由驱动的 Wi-Fi 芯片（部分 Broadcom）没有驱动。

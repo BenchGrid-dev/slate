@@ -41,7 +41,7 @@ The central idea is simple: **an agent should have its own place on your desktop
 
 The repository contains both the Slate runtime and the SlateOS desktop configuration. You can start with the conversational shell or deploy the integrated desktop.
 
-> **Project status:** Pre-alpha · current version **0.3.1**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64) and installed on one PC so far. See [project status](#project-status) for current boundaries.
+> **Project status:** Pre-alpha · current version **0.3.3**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64) and installed on one PC so far. See [project status](#project-status) for current boundaries.
 
 ## A look around
 
@@ -135,18 +135,18 @@ Each [release](https://github.com/BenchGrid-dev/slate/releases/latest) carries a
 1. Download both parts of the image and its `.sha256`, then join the parts (a release file may not be larger than 2 GiB) and check the result:
 
    ```sh
-   cat slateos-0.3.1-x86_64-linux.iso.part1 slateos-0.3.1-x86_64-linux.iso.part2 > slateos-0.3.1-x86_64-linux.iso
-   sha256sum -c slateos-0.3.1-x86_64-linux.iso.sha256    # macOS: shasum -a 256 -c
+   cat slateos-0.3.3-x86_64-linux.iso.part1 slateos-0.3.3-x86_64-linux.iso.part2 > slateos-0.3.3-x86_64-linux.iso
+   sha256sum -c slateos-0.3.3-x86_64-linux.iso.sha256    # macOS: shasum -a 256 -c
    ```
 
-   On Windows: `copy /b slateos-0.3.1-x86_64-linux.iso.part1+slateos-0.3.1-x86_64-linux.iso.part2 slateos-0.3.1-x86_64-linux.iso`. For ARM, the same with `aarch64` in place of `x86_64`.
+   On Windows: `copy /b slateos-0.3.3-x86_64-linux.iso.part1+slateos-0.3.3-x86_64-linux.iso.part2 slateos-0.3.3-x86_64-linux.iso`. For ARM, the same with `aarch64` in place of `x86_64`.
 2. Give the image to a virtual machine as its CD/DVD drive, or write it to a USB stick of 4 GB or more. The virtual machine starts in UEFI mode and has a disk of at least 20 GB; the release test uses 4 cores, 6 GB of memory and a 32 GB disk.
 3. Start from it. The desktop comes up with **Try SlateOS** and **Install SlateOS**; nothing on the computer changes until you install.
 4. The installer starts with the internet: it lists the Wi-Fi networks in range and joins one with its password; a network cable or a phone that shares its connection over USB works as well. Then it asks for the disk, your account, how the agent reaches a model, the applications and whether to encrypt the disk. The image holds no agent program: the installation downloads Claude Code and Codex. Without the internet SlateOS can still be installed, with the minimal applications and without an agent until it first starts with a network.
 
 Before you install:
 
-- SlateOS is pre-alpha and has been installed and started in virtual machines only (x86_64 under QEMU/KVM, ARM under QEMU). **A virtual machine is the place to try it.** On real hardware it has been installed on one PC so far (a Dell laptop with an Intel processor and Intel Wi-Fi), after the first attempt there, with 0.3.1, found faults that are fixed since 0.3.3.
+- SlateOS is pre-alpha. It has been installed and started in virtual machines (x86_64 under QEMU/KVM, ARM under QEMU) and, so far, on one PC: a Dell laptop with an Intel processor and Intel Wi-Fi, after the first attempt there, with 0.3.1, found faults that are fixed since 0.3.3. **A virtual machine is still the place to try it.**
 - The installer takes the whole disk you choose and erases it. It does not install next to another system. Before it erases anything it checks that the installation can work on this computer: that it started in UEFI mode, and that what its hardware needs comes from the internet or is on the image.
 - The computer has to start in UEFI mode, with Secure Boot turned off. A TPM can stay on: SlateOS does not use it, and an encrypted disk asks for its passphrase at every start.
 - Drivers are those of NixOS 26.05 with the redistributable firmware: graphics from Intel and AMD and the common Wi-Fi and Bluetooth chips are expected to work. NVIDIA cards run on the open driver (nouveau), which SlateOS has not been tried with, and Wi-Fi chips that need a non-free driver (some Broadcom) have none.
