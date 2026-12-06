@@ -481,7 +481,7 @@ def boot(args):
         # The login shell is slash: `!` hands a line to the real shell. slash shows the
         # line as it is typed, so nothing a check looks for is spelled out in it.
         checks = (
-            "systemctl --user is-active slate-desktop slate-dock slate-panel slated | tr '\\n' ' '; echo; "
+            "systemctl --user is-active slate-desktop slate-dock slate-panel slate-notify slated | tr '\\n' ' '; echo; "
             "echo sway=$(pgrep -cx sway); slateos-version; "
             "echo root=$(findmnt -no FSTYPE /); echo disks=$(lsblk -rno TYPE | sort -u | tr '\\n' ,); "
             # Old snapshots can go: slated has no complaint, and the person may do what it
@@ -496,6 +496,10 @@ def boot(args):
             "echo known=$(nmcli -t -f NAME connection show | grep -cx SlateTest):$(stat -c %a:%U /etc/NetworkManager/system-connections); "
             "echo scan=$(grep -c updateMicrocode /etc/slateos/hardware-configuration.nix):$(grep -c qemu-guest /etc/slateos/hardware-configuration.nix); "
             # The first login's welcome, where the person looks (not on the agent's screen).
+            # A home has its folders, and a notification finds SlateOS's own service.
+            "echo home=$(ls -d ~/Desktop ~/Documents ~/Downloads ~/Music ~/Pictures ~/Videos 2> /dev/null | wc -l):"
+            "$(busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications "
+            "GetServerInformation 2> /dev/null | cut -d' ' -f2 | tr -d '\"'); "
             "echo seen=$(slate-desktop windows | tr -d ' \\n' | grep -o '{[^{}]*\"app_id\":\"dev.benchgrid.slate.Welcome\"[^{}]*}' | grep -c 'location\":\"screen')"
         )
         want = expected_programs(args)
@@ -506,8 +510,8 @@ def boot(args):
         while True:
             _, out = vm.run(checks, 120, prefix="!")
             missing = []
-            if "active active active active" not in out:
-                missing.append("the desktop's services (slate-desktop, slate-dock, slate-panel, slated)")
+            if "active active active active active" not in out:
+                missing.append("the desktop's services (slate-desktop, slate-dock, slate-panel, slate-notify, slated)")
             if not re.search(r"sway=[1-9]", out):
                 missing.append("the compositor")
             if args.version and f"SlateOS {args.version}" not in out:
@@ -524,6 +528,8 @@ def boot(args):
                 missing.append(f"the agent programs {', '.join(want) or 'none (and none on PATH)'}, in settings.json and running")
             if "known=1:700:root" not in out:
                 missing.append("the network joined in the live session (known to NetworkManager, its file root's alone)")
+            if "home=6:slate-notify" not in out:
+                missing.append("the home's six folders and SlateOS's notification service on the bus")
             if "seen=1" not in out:
                 missing.append("the welcome on the person's screen (it opens at the first login)")
             if not re.search(r"scan=1:0" if args.pc else r"scan=0:1", out):
@@ -533,7 +539,7 @@ def boot(args):
             if time.monotonic() > deadline:
                 raise Failure("boot: the installed system lacks " + "; ".join(missing) + f". The checks printed:\n{out}")
             time.sleep(10 * args.patience)
-        results = [line.strip() for line in out.splitlines() if line.strip()][-11:]  # after the echoed command
+        results = [line.strip() for line in out.splitlines() if line.strip()][-12:]  # after the echoed command
         log("boot: the desktop runs: " + " | ".join(results))
         time.sleep(10 * args.patience)
         vm.screenshot("desktop.png")
