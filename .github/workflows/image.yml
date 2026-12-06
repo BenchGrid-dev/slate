@@ -7,7 +7,7 @@ name: Image
 # the live session and the network went away (the installation copies it), and once
 # with a network (both agent programs are downloaded to the disk) followed by a
 # software update to a release made on the spot (installed on trial, kept from
-# starting, started, gone back from). It takes about 40
+# starting, started and showing what is new at the first login, gone back from). It takes about 40
 # minutes, so it runs for minor releases only: on the commit "chore(release): prepare
 # X.Y.0", before that commit is tagged. Patch releases rely on the evaluation in ci.yml.
 # To run it for anything else: Actions, Image, Run workflow (all of it, or one part).

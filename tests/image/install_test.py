@@ -600,6 +600,7 @@ class Release:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             shutil.copy2(os.path.join(args.update, name), target, follow_symlinks=False)
         self.set_version(tree, args.version, args.update)
+        self.add_news(tree, self.version)
 
         def nix(*command):
             return subprocess.run(["nix", "--extra-experimental-features", "nix-command flakes", *command],
@@ -636,6 +637,19 @@ class Release:
             f.write(subprocess.run([updater, "sign", key, manifest], check=True, capture_output=True, text=True).stdout)
 
         log(f"update: release {self.version} is served at {self.address} (the guest's view)")
+
+    @staticmethod
+    def add_news(tree, version):
+        """The release's section in the changelog, as every release has one: the first
+        login with the new version shows it."""
+        path = os.path.join(tree, "CHANGELOG.md")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        at = text.index("\n## ") + 1
+        section = (f"## {version} — {time.strftime('%Y-%m-%d')}\n\nA release made by the image test.\n\n"
+                   "- **The image test.** It made this release to see it arrive, and to see this said at the first login with it.\n\n")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text[:at] + section + text[at:])
 
     @staticmethod
     def set_version(tree, old, repo):
@@ -752,11 +766,25 @@ def update(vm, args):
         raise Failure(f"update: {new} did not start, and something of it is left:\n{left}")
     log(f"update: {new} did not start; {old} runs again and nothing of {new} is left")
 
-    # 2. The same release, left alone: it comes up and becomes the default.
+    # 2. The same release, left alone: it comes up and becomes the default. The person
+    # has been through the welcome by now, so the first login with the new version
+    # shows what it changed, on their screen, once.
     generation = install_update("to be started")
+    vm.run("mkdir -p ~/.local/state/slate && touch ~/.local/state/slate/welcome-done", 60, prefix="!")
     restart(vm)
     login(vm, f"SlateOS {new}")
     running(new, f"{new} was started on trial")
+    news = ("echo news=$(slate-desktop windows | tr -d ' \\n' | grep -o '{[^{}]*\"app_id\":\"dev.benchgrid.slate.Welcome\"[^{}]*}'"
+            " | grep 'title\":\"NewinSlateOS' | grep -c 'location\":\"screen'):$(cat ~/.local/state/slate/news-seen)")
+    deadline = time.monotonic() + 180 * vm.args.patience
+    while True:
+        _, out = vm.run(news, 120, prefix="!")
+        if f"news=1:{new}" in out:
+            break
+        if time.monotonic() > deadline:
+            raise Failure(f"update: {new} runs, and the first login with it did not show what is new on the person's screen:\n{out}")
+        time.sleep(10 * vm.args.patience)
+    log(f"update: the first login with {new} shows what it changed")
     wait_for(vm, r'"outcome": "installed"', 300, f"{new} becoming the default once its session stays up")
     _, default = as_root(vm, "default.sh", ["cat /boot/loader/loader.conf"], 60)
     if f"nixos-generation-{generation}.conf" not in default:

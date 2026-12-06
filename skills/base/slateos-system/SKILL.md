@@ -57,6 +57,8 @@ sudo slateos-update cancel    # take that back before the restart
 sudo slateos-update back      # the version before the last update, at the next restart
 ```
 
+What each version changed is in `/etc/slate/changelog.md`, the newest first: read it when the person asks what is new, what an update brought, or why something behaves differently since one. The person saw the section of a new version in a window at the first login with it; `slate-welcome --news` opens it again, and so does Settings, Software Update.
+
 `slateos-update` and `check` are tier observe. Installing is tier confirm: say which version, that it is built in the background (minutes) and takes effect at a restart; never restart the computer on your own initiative. The new version is started once on trial: if it does not come up, the restart after that is the old version again by itself. While an update waits for its restart, `slateos-rebuild switch` refuses; tell the person to restart first, or cancel the update if they ask you to.
 
 ## Root

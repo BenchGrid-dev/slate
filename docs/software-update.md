@@ -16,6 +16,8 @@ A system that uses the SlateOS module in a NixOS configuration of its own (a fla
 
 **Settings, Software Update** shows the version that runs and, when there is one, the newer version with a few words on what changed. **Update Now** asks for your password and installs it in the background; you can keep working. When it says the version is ready, **Restart Now** starts it. **Take Back** undoes the installation before the restart.
 
+At the first login with the new version a window, **New in SlateOS**, says what it changed: the version's section of the [changelog](../CHANGELOG.md), each entry with its first sentence and the rest behind an arrow, and below it the versions you skipped. It comes once for each person. **Settings, Software Update** opens it again (New in SlateOS, under the version), and `/etc/slate/changelog.md` is the whole file, which the agent reads when you ask it what is new. An account that has not been through the welcome yet gets the welcome instead.
+
 From a terminal:
 
 ```sh

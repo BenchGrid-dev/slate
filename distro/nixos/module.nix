@@ -8,14 +8,17 @@ let
   cfg = config.services.slate;
   pkg = cfg.package;
   # What Settings, the welcome and the installer share: the agent's connection (its
-  # form, the provider file) and the tutorial, joining a network, and the fonts.
+  # form, the provider file) and the tutorial, joining a network, the fonts, and what
+  # a version changed (the changelog, read).
   slateAgentLib = pkgs.runCommand "slate-agent-lib" { } ''
     mkdir -p $out
     cp ${../desktop/slate_agent.py} $out/slate_agent.py
     cp ${../desktop/slate_network.py} $out/slate_network.py
     cp ${../desktop/slate_fonts.py} $out/slate_fonts.py
+    cp ${../desktop/slate_news.py} $out/slate_news.py
   '';
   # The first minutes: connect the agent when that is still missing, then the tutorial.
+  # And the first after an update: what the new version changed.
   slateWelcome = pkgs.stdenv.mkDerivation {
     pname = "slate-welcome";
     version = pkg.version;
@@ -40,6 +43,23 @@ let
       StartupWMClass=dev.benchgrid.slate.Welcome
       Categories=System;
       EOF
+    '';
+    # As packaged it finds what it imports, and reads this tree's changelog: a release
+    # whose section the window could not show is found here, not after the update.
+    doInstallCheck = true;
+    installCheckPhase = ''
+      PYTHONPATH=${slateAgentLib} PYTHONDONTWRITEBYTECODE=1 python3 -c "
+      import importlib.machinery, importlib.util
+      loader = importlib.machinery.SourceFileLoader('welcome', '$out/bin/.slate-welcome-wrapped')
+      welcome = importlib.util.module_from_spec(importlib.util.spec_from_loader('welcome', loader))
+      loader.exec_module(welcome)
+      found = welcome.N.releases('${../../CHANGELOG.md}')
+      assert found and found[0]['groups'], 'the changelog has no released version with entries'
+      for release in found:
+          for group in release['groups']:
+              for entry in group['entries']:
+                  welcome.N.shape(entry)
+      "
     '';
     meta.mainProgram = "slate-welcome";
   };
@@ -775,8 +795,9 @@ in
       description = ''
         Open the welcome at a person's first login: the agent's connection (a Claude
         subscription or an API key) when it is still missing, then a short tutorial.
-        Without a connection it opens at every login. The live image turns it off:
-        its installer asks instead.
+        Without a connection it opens at every login. At the first login after an
+        update the same program shows what the new version changed (its section of
+        the changelog), once. The live image turns it off: its installer asks instead.
       '';
     };
 
@@ -1517,6 +1538,10 @@ in
     nix.settings.experimental-features = [ "nix-command" "flakes" ];
   }
 
+  # The changelog, on every system: what the welcome shows at the first login after an
+  # update, and what the agent reads when it is asked what a version changed.
+  { environment.etc."slate/changelog.md".source = ../../CHANGELOG.md; }
+
   # Codex tells Slate what it is about to do through hooks, and the only hooks it runs
   # without a review by the person are the system's, in this file. Slate's asks slated
   # (approvals, snapshots, the audit log) when Codex works for slash, and does nothing
@@ -1597,7 +1622,7 @@ in
       description = "SlateOS software update: notifications";
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
-      path = [ pkgs.libnotify slateSettings ];
+      path = [ pkgs.libnotify slateSettings slateWelcome ];
       serviceConfig.ExecStart = "${slateUpdateNotify}/bin/slate-update-notify";
     };
     systemd.user.paths.slate-update-notify = lib.mkIf cfg.desktop.enable {

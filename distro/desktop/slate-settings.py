@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import slate_agent  # noqa: E402
 import slate_fonts  # noqa: E402
 import slate_network  # noqa: E402
+import slate_news  # noqa: E402
 
 SWAYD = os.path.expanduser("~/.config/slate/sway.d")
 OUTPUT_CONF = os.path.join(SWAYD, "output.conf")
@@ -2006,6 +2007,15 @@ class UpdatePage(Page):
         self.last = Adw.ActionRow(title="", subtitle_lines=8, visible=False)
         self.last.add_prefix(Gtk.Image.new_from_icon_name("dialog-warning-symbolic"))
         group.add(self.last)
+        # What the version that runs changed: the window the first login with it showed.
+        found = slate_news.releases()[:1]
+        if found:
+            opening, _rest = slate_news.first_sentence(" ".join(found[0]["summary"]))
+            news = Adw.ActionRow(title=f"New in SlateOS {found[0]['version']}", subtitle=slate_news.markup(opening),
+                                 subtitle_lines=3, activatable=True)
+            news.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            news.connect("activated", lambda *_: subprocess.Popen(["slate-welcome", "--news"]))
+            group.add(news)
 
         self.auto = Adw.PreferencesGroup(
             title="Automatic Updates",
