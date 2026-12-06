@@ -26,8 +26,9 @@ notifications and the Slate prompt read the saved choice (theme.json) themselves
 
 The fonts (slate_fonts.py) are a fontconfig file of the person's, for every program,
 and on top of it what names a font itself: GTK's font setting, sway's title bars and
-fuzzel. GTK4 programs follow while they run; the panel is started again; a terminal
-or a browser that is open shows a new Chinese font when it is opened again.
+fuzzel. GTK4 programs follow while they run; the panel and the input method are
+started again; a terminal or a browser that is open shows a new Chinese font when it
+is opened again.
 """
 import json
 import os
@@ -258,8 +259,10 @@ def apply_fonts(state, chosen=False):
         swaymsg(sway_font(state))
     if changed:
         # GTK4 programs hear of it through the settings portal. The panel is GTK3,
-        # which does not: it starts again (a second), its unit sees to that.
-        run(["systemctl", "--user", "try-restart", "slate-panel.service"])
+        # which does not, and neither does the input method, whose candidates are
+        # where Chinese is read most: both start again (a second).
+        for unit in ("slate-panel.service", "slate-input-method.service"):  # the second only with an input method
+            run(["systemctl", "--user", "try-restart", unit])
 
 
 def write_sway(state, wallpaper):

@@ -1151,15 +1151,17 @@ in
         "Groups/0/Items/0" = { Name = "keyboard-us"; Layout = ""; };
       } // lib.listToAttrs (lib.imap1 (i: m:
         lib.nameValuePair "Groups/0/Items/${toString i}" { Name = m; Layout = ""; }) inputMethods);
-      # The candidate window follows the appearance and uses the desktop's font.
+      # The candidate window follows the appearance and uses the desktop's fonts:
+      # "Sans" is what fontconfig makes of it, Inter and the Chinese font unless the
+      # person chose others (slate-theme starts the input method again then).
       fcitx5.settings.addons.classicui.globalSection = {
         Theme = "default";
         DarkTheme = "default-dark";
         UseDarkTheme = "True";
         UseAccentColor = "True";
-        Font = "Inter 11";
-        MenuFont = "Inter 10";
-        TrayFont = "Inter Medium 10";
+        Font = "Sans 11";
+        MenuFont = "Sans 10";
+        TrayFont = "Sans Medium 10";
       };
     };
     # The lock screen authenticates through PAM.
