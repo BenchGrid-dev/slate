@@ -70,23 +70,45 @@ pub fn policy() -> Policy {
         .unwrap_or(Policy::Pause)
 }
 
-/// Whether a screen locker of this user is running (the compositor does not say).
-pub fn locked() -> bool {
+/// Whether a process of this user runs under one of these names.
+fn runs_as(path: &std::path::Path, names: &[&str]) -> bool {
     use std::os::unix::fs::MetadataExt;
     let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
+    let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
+    names.contains(&comm.trim()) && std::fs::metadata(path).map(|m| m.uid()).ok() == uid
+}
+
+/// The process SlateOS's lock screen says it is, in the note it writes once the
+/// compositor has locked this session (`slate-lock.ready` in the runtime directory).
+/// The note of a lock screen that locks another compositor (a nested one, a test's)
+/// lies in that one's runtime directory, and does not count here.
+fn lock_screen_note(runtime: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(runtime.join("slate-lock.ready"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Whether this session is locked (the compositor does not say): SlateOS's lock
+/// screen has noted that it is and still runs, or swaylock, which stands in for it,
+/// runs as this user.
+pub fn locked() -> bool {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "/tmp".into());
+    if let Some(pid) = lock_screen_note(&runtime) {
+        let process = std::path::Path::new("/proc").join(pid.to_string());
+        if runs_as(&process, &["slate-locker", ".slate-locker-w"]) {
+            return true;
+        }
+    }
     let Ok(procs) = std::fs::read_dir("/proc") else {
         return false;
     };
-    procs.flatten().any(|p| {
-        let path = p.path();
-        let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
-        // SlateOS's lock screen (it names itself; before that it is its wrapper's
-        // script), and swaylock, which stands in for it.
-        matches!(
-            comm.trim(),
-            "slate-locker" | ".slate-locker-w" | "swaylock" | ".swaylock-wrapp"
-        ) && std::fs::metadata(&path).map(|m| m.uid()).ok() == uid
-    })
+    procs
+        .flatten()
+        .any(|p| runs_as(&p.path(), &["swaylock", ".swaylock-wrapp"]))
 }
 
 // What the compositor was last told about the agent seat: 0 nothing yet, 1 exempt,
@@ -236,6 +258,32 @@ pub fn status() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lock_screens_note_names_its_process() {
+        let dir = std::env::temp_dir().join(format!("slate-lock-note-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(lock_screen_note(&dir), None);
+        // What the lock screen writes, and what swaylock's start leaves (an empty file).
+        std::fs::write(dir.join("slate-lock.ready"), "4711\n").unwrap();
+        assert_eq!(lock_screen_note(&dir), Some(4711));
+        std::fs::write(dir.join("slate-lock.ready"), "").unwrap();
+        assert_eq!(lock_screen_note(&dir), None);
+        std::fs::write(dir.join("slate-lock.ready"), "not a pid\n").unwrap();
+        assert_eq!(lock_screen_note(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_process_counts_by_its_name_and_its_owner() {
+        let me = std::path::Path::new("/proc/self");
+        let Ok(name) = std::fs::read_to_string(me.join("comm")) else {
+            return; // no /proc (macOS)
+        };
+        assert!(runs_as(me, &[name.trim()]));
+        assert!(!runs_as(me, &["slate-locker", "swaylock"]));
+        assert!(!runs_as(std::path::Path::new("/proc/0"), &[name.trim()]));
+    }
 
     #[test]
     fn nothing_is_refused_while_unlocked() {

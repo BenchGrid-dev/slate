@@ -244,7 +244,12 @@ def main():
                 name = open(f"/proc/{first.pid}/comm").read().strip()
             except OSError:
                 name = ""
-            check("it runs under the name slate-desktop looks for", name == "slate-locker", name)
+            try:
+                note = open(nest.ready).read().strip()
+            except OSError:
+                note = ""
+            check("its note names its process, under the name slate-desktop looks for",
+                  name == "slate-locker" and note == str(first.pid), f"{name} {note} / {first.pid}")
 
             second = nest.lock()
             code = left(second)
