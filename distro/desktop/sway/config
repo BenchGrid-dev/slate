@@ -87,6 +87,10 @@ bindsym $mod+f fullscreen
 bindsym $mod+Shift+space floating toggle
 bindsym $mod+Tab focus next
 bindsym $mod+Shift+Tab focus prev
+# Alt+Tab: the window switcher (the dock shows it): the window used before this one
+# first, Tab goes on while Alt is held, letting go of Alt chooses.
+bindsym Mod1+Tab exec slate-switch next
+bindsym Mod1+Shift+Tab exec slate-switch prev
 bindsym $mod+Left focus left
 bindsym $mod+Right focus right
 bindsym $mod+Up focus up

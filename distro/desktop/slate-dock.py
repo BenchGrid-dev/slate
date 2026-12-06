@@ -16,6 +16,12 @@ just started bounces until its window is there. Pins
 live in ~/.config/slate/dock.json (defaults: /etc/slate/dock.json); the look follows
 slate-theme (~/.config/slate/theme.json) live.
 
+The dock also holds the window switcher (Alt+Tab), since it is what knows the windows
+and their applications: the windows on your screens, the one you used last first; Tab
+goes on while Alt is held, letting go of Alt brings the chosen window to the front
+(a minimized one comes back), Esc leaves things as they were. sway's key binding
+reaches it through the application's actions on D-Bus (slate-switch next|prev).
+
 The row is rebuilt only when what it holds changes (an application or a minimized
 window more or less); otherwise the icons stay and take their new state. The dock is
 as wide as its row: a GTK window does not give width back by itself, so it is told to.
@@ -70,6 +76,11 @@ window.slate-dock { background: transparent; }
 popover contents { border-radius: 12px; }
 /* The name over an icon: a small plate, not a menu. */
 popover.name contents { border-radius: 9px; padding: 3px 10px; font-size: 12.5px; font-weight: 600; }
+/* The window switcher. */
+window.slate-switcher { background: transparent; }
+.switch-panel { border-radius: 20px; padding: 14px 16px 10px 16px; }
+.switch-item { padding: 9px; border-radius: 15px; }
+.switch-title { font-size: 13px; font-weight: 600; margin-top: 8px; }
 """
 CSS_DARK = """
 .pill { background: rgba(32, 32, 38, 0.42); border: 1px solid rgba(255, 255, 255, 0.13);
@@ -80,6 +91,8 @@ CSS_DARK = """
 .badge { color: #8fa7f0; }
 .sep { background: rgba(255, 255, 255, 0.16); }
 .thumb picture { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16); }
+.switch-panel { background: rgba(32, 32, 38, 0.55); border: 1px solid rgba(255, 255, 255, 0.13); color: rgba(255, 255, 255, 0.94); }
+.switch-item.chosen { background: rgba(255, 255, 255, 0.16); }
 popover.name contents { background: rgba(30, 30, 36, 0.94); color: rgba(255, 255, 255, 0.94); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10); }
 """
 CSS_LIGHT = """
@@ -93,12 +106,14 @@ CSS_LIGHT = """
 .badge { color: #3b6de8; }
 .sep { background: rgba(0, 0, 0, 0.14); }
 .thumb picture { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.14); }
+.switch-panel { background: rgba(255, 255, 255, 0.60); border: 1px solid rgba(0, 0, 0, 0.08); color: rgba(0, 0, 0, 0.86); }
+.switch-item.chosen { background: rgba(0, 0, 0, 0.10); }
 popover.name contents { background: rgba(250, 250, 252, 0.97); color: rgba(0, 0, 0, 0.86); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08); }
 """
 
 
-CSS_OPAQUE_DARK = ".pill { background: rgba(36, 36, 42, 0.95); }"
-CSS_OPAQUE_LIGHT = ".pill { background: rgba(250, 250, 252, 0.96); }"
+CSS_OPAQUE_DARK = ".pill, .switch-panel { background: rgba(36, 36, 42, 0.95); }"
+CSS_OPAQUE_LIGHT = ".pill, .switch-panel { background: rgba(250, 250, 252, 0.96); }"
 
 
 def theme_state():
@@ -157,11 +172,56 @@ def save_pins(pins):
     os.replace(tmp, CONFIG)
 
 
-def swaymsg(*args):
-    try:
-        return subprocess.run(["swaymsg", *args], capture_output=True, text=True, timeout=5).stdout
-    except Exception:  # noqa: BLE001
+class Sway:
+    """Questions and commands to sway over its IPC socket. A swaymsg process for each
+    cost tens of milliseconds, the dock asks for the windows on every window event, and
+    a busy dock answered Alt+Tab half a second late."""
+
+    RUN, TREE = 0, 4
+
+    def __init__(self):
+        self.sock = None
+
+    def ask(self, kind, payload=""):
+        import socket
+        import struct
+        data = payload.encode()
+        for attempt in (0, 1):
+            try:
+                if self.sock is None:
+                    path = os.environ.get("SWAYSOCK") or subprocess.run(
+                        ["sway", "--get-socketpath"], capture_output=True, text=True, timeout=5).stdout.strip()
+                    self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    self.sock.settimeout(5)
+                    self.sock.connect(path)
+                self.sock.sendall(b"i3-ipc" + struct.pack("=II", len(data), kind) + data)
+                head = self._read(14)
+                length, _kind = struct.unpack("=II", head[6:])
+                return self._read(length).decode(errors="replace")
+            except Exception:  # noqa: BLE001  (sway restarted, or the socket went stale)
+                if self.sock is not None:
+                    self.sock.close()
+                self.sock = None
         return ""
+
+    def _read(self, n):
+        out = b""
+        while len(out) < n:
+            chunk = self.sock.recv(n - len(out))
+            if not chunk:
+                raise ConnectionError("sway closed the socket")
+            out += chunk
+        return out
+
+
+SWAY = Sway()
+
+
+def swaymsg(*args):
+    """`swaymsg -t get_tree`, or a command."""
+    if args[:2] == ("-t", "get_tree"):
+        return SWAY.ask(Sway.TREE)
+    return SWAY.ask(Sway.RUN, " ".join(args))
 
 
 def run_in_session(command):
@@ -397,7 +457,8 @@ class Item(Named):
             box.append(b)
         if self.key == "slate:trash":
             add("Open", self.launch)
-            add("Empty Trash", lambda: subprocess.Popen(["gio", "trash", "--empty"]))
+            add("Empty Trash", lambda: (subprocess.Popen(["gio", "trash", "--empty"]),
+                                        GLib.timeout_add(1500, lambda: (self.dock.look_at_trash(), False)[1])))
         else:
             if not self.key.startswith("slate:") or self.key == "slate:slate":
                 add("New Window" if self.windows else "Open", self.launch)
@@ -461,6 +522,111 @@ class Thumb(Named):
 
         threading.Thread(target=lambda: GLib.idle_add(show, shoot()), daemon=True).start()
 
+class Switcher(Gtk.ApplicationWindow):
+    """Alt+Tab: the windows as their applications' icons in the middle of the screen,
+    the chosen one's title below. It holds the keyboard while it is open, so letting
+    go of Alt reaches it."""
+
+    ALT = (Gdk.KEY_Alt_L, Gdk.KEY_Alt_R, Gdk.KEY_Meta_L, Gdk.KEY_Meta_R, Gdk.KEY_ISO_Level3_Shift)
+
+    def __init__(self, app):
+        super().__init__(application=app, title="Windows")
+        self.add_css_class("slate-switcher")
+        LayerShell.init_for_window(self)
+        LayerShell.set_namespace(self, "slate-switcher")
+        LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
+        LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["switch-panel"])
+        self.row = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER)
+        self.title = Gtk.Label(css_classes=["switch-title"], ellipsize=3, max_width_chars=64)
+        panel.append(self.row)
+        panel.append(self.title)
+        self.set_child(panel)
+        self.windows, self.widgets, self.chosen = [], [], 0
+        self.opening = 0
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_press)
+        keys.connect("key-released", self.on_release)
+        self.add_controller(keys)
+        self.connect("notify::is-active", self.on_active)
+
+    def on_active(self, *_):
+        # The keyboard is ours now, and with it the state of Alt. It may be up again
+        # already (a quick Alt+Tab), and then no release will come: ask. (Asked before
+        # the keyboard arrived, the answer was always "up", and the switcher chose at
+        # once.)
+        if self.is_active():
+            GLib.timeout_add(60, self.alt_still_down)
+
+    def open(self, wins, icon_for):
+        self.windows = wins
+        child = self.row.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.row.remove(child)
+            child = nxt
+        self.widgets = []
+        for w in wins:
+            image = Gtk.Image(pixel_size=64)
+            icon = icon_for(w)
+            if isinstance(icon, Gio.Icon):
+                image.set_from_gicon(icon)
+            else:
+                image.set_from_icon_name(icon or "application-x-executable")
+            cell = Gtk.Box(css_classes=["switch-item"])
+            cell.append(image)
+            self.row.append(cell)
+            self.widgets.append(cell)
+        # The window before this one: a quick Alt+Tab goes back and forth between two.
+        self.choose(1 if len(wins) > 1 else 0)
+        self.set_default_size(1, 1)
+        self.present()
+        # Should the keyboard never come (another surface holds it), do not stay open.
+        # For this opening only: the timer of the one before must not close this one.
+        self.opening += 1
+        opening = self.opening
+        GLib.timeout_add(1500, lambda: (None if opening != self.opening or self.is_active() else self.commit(), False)[1])
+
+    def choose(self, index):
+        if not self.windows:
+            return
+        self.chosen = index % len(self.windows)
+        for i, cell in enumerate(self.widgets):
+            (cell.add_css_class if i == self.chosen else cell.remove_css_class)("chosen")
+        self.title.set_label(self.windows[self.chosen].title or self.windows[self.chosen].app_id)
+
+    def step(self, by):
+        self.choose(self.chosen + by)
+
+    def alt_still_down(self):
+        if not self.get_visible():
+            return False
+        keyboard = self.get_display().get_default_seat().get_keyboard()
+        if keyboard is not None and not keyboard.get_modifier_state() & Gdk.ModifierType.ALT_MASK:
+            self.commit()
+        return False
+
+    def commit(self):
+        if self.get_visible() and self.windows:
+            self.set_visible(False)
+            swaymsg(f"[con_id={self.windows[self.chosen].con}] focus")
+
+    def on_press(self, _controller, key, _code, state):
+        if key == Gdk.KEY_Escape:
+            self.set_visible(False)
+        elif key in (Gdk.KEY_Tab, Gdk.KEY_Right):
+            self.step(1)
+        elif key in (Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Left):
+            self.step(-1)
+        elif key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+            self.commit()
+        return True
+
+    def on_release(self, _controller, key, _code, _state):
+        if key in self.ALT:
+            self.commit()
+
+
 class DockWindow(Gtk.ApplicationWindow):
     def __init__(self, app, monitor):
         super().__init__(application=app, title="Dock")
@@ -495,6 +661,15 @@ class Dock(Gtk.Application):
         self.theme_css = Gtk.CssProvider()
         self.agent_working = False
         self.opened = []
+        self.recent = []      # windows by when the person last used them, newest first
+        self.seen = []        # the windows as the last refresh found them
+        self.trash_is_full = False
+        self.pending = 0
+        self.switcher = None
+        for name, by in (("switch-next", 1), ("switch-prev", -1)):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda _a, _p, by=by: self.switch(by))
+            self.add_action(action)
 
     def do_activate(self):
         if self.apps is not None:
@@ -520,7 +695,11 @@ class Dock(Gtk.Application):
         self.app_monitor.connect("changed", lambda *_: (self.apps.reload(), self.refresh()))
         threading.Thread(target=self.follow_sway, daemon=True).start()
         GLib.timeout_add_seconds(2, self.poll_status)
-        GLib.timeout_add_seconds(10, lambda: (self.refresh(), True)[1])  # trash fill state
+        GLib.timeout_add_seconds(10, self.look_at_trash)
+        GLib.idle_add(lambda: (self.look_at_trash(), False)[1])
+        # The switcher's window, made now: making it at the first Alt+Tab took half a
+        # second, in which the second Tab was still on its way when Alt came up.
+        self.switcher = Switcher(self)
 
     def apply_theme(self):
         dark = theme_is_dark()
@@ -573,10 +752,48 @@ class Dock(Gtk.Application):
         while True:
             try:
                 for _event in sway_events(["window", "workspace"]):
-                    GLib.idle_add(self.refresh)
+                    GLib.idle_add(self.refresh_soon)
             except Exception:  # noqa: BLE001
                 pass
             threading.Event().wait(2)
+
+    def refresh_soon(self):
+        """Events come in bursts (a window opening is half a dozen): one refresh for each."""
+        if not self.pending:
+            self.pending = GLib.timeout_add(25, lambda: (setattr(self, "pending", 0), self.refresh(), False)[2])
+        return False
+
+    def used(self, con):
+        if con is not None and (not self.recent or self.recent[0] != con):
+            self.recent = [con] + [c for c in self.recent if c != con][:63]
+
+    def switch(self, by):
+        """Alt+Tab (and with Shift): open the switcher, or go on in it."""
+        if self.apps is None:
+            return
+        if self.switcher is None:
+            return
+        if self.switcher.get_visible():
+            self.switcher.step(by)
+            return
+        # The person's windows: not Slate's own screen's. The one in use first, then
+        # by when each was last used; those never focused since login come last.
+        wins = [w for w in windows() if not w.background]
+        for w in wins:
+            if w.focused:
+                self.used(w.con)
+        order = {con: i for i, con in enumerate(self.recent)}
+        wins.sort(key=lambda w: (not w.focused, order.get(w.con, len(order))))
+        if not wins:
+            return
+
+        def icon_for(w):
+            info = self.apps.by_id.get(self.apps.entry_for(w.app_id) or "")
+            return info.get_icon() if info else w.app_id
+
+        self.switcher.open(wins, icon_for)
+        if by < 0:
+            self.switcher.choose(len(wins) - 1)
 
     def poll_status(self):
         try:
@@ -589,7 +806,18 @@ class Dock(Gtk.Application):
             self.refresh()
         return True
 
+    def look_at_trash(self):
+        """Every ten seconds, and not at every refresh: asking gvfs takes its time."""
+        full = self.ask_trash()
+        if full != self.trash_is_full:
+            self.trash_is_full = full
+            self.refresh()
+        return True
+
     def trash_full(self):
+        return self.trash_is_full
+
+    def ask_trash(self):
         try:
             info = Gio.File.new_for_uri("trash:///").query_info("trash::item-count", Gio.FileQueryInfoFlags.NONE, None)
             return info.get_attribute_uint32("trash::item-count") > 0
@@ -612,6 +840,12 @@ class Dock(Gtk.Application):
         if self.apps is None:
             return False
         wins = windows()
+        # Which window the person is using, for the switcher's order. From the tree
+        # (the default seat's focus), not from sway's focus events: those also come for
+        # the agent's seat and while a layer surface passes the keyboard around.
+        for w in wins:
+            if w.focused and not w.background:
+                self.used(w.con)
         by_entry = {}
         for w in wins:
             did = self.apps.entry_for(w.app_id) or f"app:{w.app_id}"

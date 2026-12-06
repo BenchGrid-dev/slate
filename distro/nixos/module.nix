@@ -274,6 +274,18 @@ let
       swaymsg workspace number 1
     }
     screen
+    # The folders a home has: Desktop, Documents, Downloads, Music, Pictures, Videos
+    # (/etc/xdg/user-dirs.defaults). Made once; xdg-user-dirs remembers that it did, so
+    # a folder the person removed stays removed. The file manager's side pane gets
+    # them the first time too.
+    ${pkgs.xdg-user-dirs}/bin/xdg-user-dirs-update
+    bookmarks="$HOME/.config/gtk-3.0/bookmarks"
+    if [ ! -e "$bookmarks" ]; then
+      mkdir -p "$HOME/.config/gtk-3.0"
+      for d in Documents Downloads Pictures Music Videos; do
+        if [ -d "$HOME/$d" ]; then echo "file://$HOME/$d" >> "$bookmarks"; fi
+      done
+    fi
     # The person's theme, rebuilt from this version's system files (fuzzel, waybar
     # and foot read per-user copies that slate-theme writes).
     ${slateTheme}/bin/slate-theme apply >/dev/null
@@ -566,6 +578,14 @@ let
       chmod +x $out/bin/slate-dock
       cp ${../desktop/icons/slate-launcher.svg} $out/share/slate-dock/slate-launcher.svg
       cp ${../desktop/icons/slate.svg} $out/share/slate-dock/slate.svg
+      # Alt+Tab's way to the dock: sway runs this on every press, so it is a call on
+      # D-Bus and not a second Python.
+      cat > $out/bin/slate-switch <<EOF
+      #!${pkgs.runtimeShell}
+      case "\$1" in prev) action=switch-prev ;; *) action=switch-next ;; esac
+      exec ${pkgs.systemd}/bin/busctl --user call dev.benchgrid.slate.Dock /dev/benchgrid/slate/Dock org.gtk.Actions Activate 'sava{sv}' "\$action" 0 0
+      EOF
+      chmod +x $out/bin/slate-switch
     '';
     meta.mainProgram = "slate-dock";
   };
@@ -939,6 +959,11 @@ in
         # The minimal set: every app here exposes an accessibility tree and binds every
         # seat (GTK3), so the agent can work in them without borrowing the user's input.
         firefox (lib.hiPrio thunarPatched) mousepad imv pavucontrol wl-mirror
+        # System tools: what the processor, the memory, the disks, the network and each
+        # program are doing (Mission Center), and disks and their partitions (Disks).
+        # GTK4, so the agent works in them through the person's input, as in Settings.
+        mission-center gnome-disk-utility
+        xdg-user-dirs
         # The look: GTK3 apps drawn like libadwaita ones, rounded app icons, a clear cursor.
         adw-gtk3 colloid-icon-theme bibata-cursors adwaita-icon-theme gnome-themes-extra
       ])
@@ -1109,6 +1134,15 @@ in
       extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
     };
     environment.etc = lib.mkIf cfg.desktop.enable {
+      # Which folders a new home gets (xdg-user-dirs-update, at the first login).
+      "xdg/user-dirs.defaults".text = ''
+        DESKTOP=Desktop
+        DOWNLOAD=Downloads
+        DOCUMENTS=Documents
+        MUSIC=Music
+        PICTURES=Pictures
+        VIDEOS=Videos
+      '';
       "sway/config".source = lib.mkForce ../desktop/sway/config;
       "xdg/waybar/config.jsonc".source = ../desktop/waybar/config.jsonc;
       "xdg/waybar/style.css".source = ../desktop/waybar/style.css;
