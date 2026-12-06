@@ -4,12 +4,18 @@
 # carries its closure so that installations copy instead of build, and a release puts
 # what cache.nixos.org lacks of it into SlateOS's binary cache so that updates do
 # (.github/workflows/release.yml). Keep it in step with template.nix.
+#
+# `hardware` is what nixos-generate-config adds on one kind of computer (a module): the
+# scan of a PC writes lines no virtual machine gets (processor microcode, an Intel
+# NPU's driver), and each makes the system out of something more. live.nix names the
+# kinds the image is prepared for.
 { self, nixpkgs }:
-{ system, apps ? "minimal" }:
+{ system, apps ? "minimal", hardware ? { } }:
 import (nixpkgs + "/nixos/lib/eval-config.nix") {
   inherit system;
   modules = [
     self.nixosModules.default
+    hardware
     ({ modulesPath, ... }: {
       imports = [ (modulesPath + "/installer/scan/not-detected.nix") ];
       services.slate = {

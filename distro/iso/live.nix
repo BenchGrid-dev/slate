@@ -91,10 +91,23 @@ let
   # service, the pieces of an encrypted initrd. What remains to build on the person's
   # machine are the few files with their names in them. The image test's installation
   # without a network notices when it falls out of step with template.nix.
-  installed = import ./reference.nix { inherit self nixpkgs; } {
+  reference = hardware: import ./reference.nix { inherit self nixpkgs; } {
     inherit (pkgs.stdenv.hostPlatform) system;
     apps = "minimal";
+    inherit hardware;
   };
+  installed = reference { };
+  # The same system on the computers its hardware scan tells apart (nixos-generate-config
+  # writes these lines on a PC and never in a virtual machine): the processor maker's
+  # microcode goes in front of the initrd, and an Intel processor with an NPU gets that
+  # one's driver and firmware. The image test installs in a virtual machine, which needs
+  # none of it, so an installation without a network passed there and stopped on the
+  # first PC, with the disk already erased: Nix went to build the microcode package from
+  # its sources.
+  onPCs = map reference (lib.optionals pkgs.stdenv.hostPlatform.isx86 [
+    { hardware.cpu.intel.updateMicrocode = true; hardware.cpu.intel.npu.enable = true; }
+    { hardware.cpu.amd.updateMicrocode = true; }
+  ]);
 in
 {
   imports = [
@@ -154,8 +167,12 @@ in
   security.sudo.wheelNeedsPassword = false;
   services.getty.autologinUser = lib.mkForce null;
 
+  # NetworkManager, with the Wi-Fi supplicant its module turns on (networking.wireless,
+  # controlled over D-Bus). Until 0.3.1 this image forced networking.wireless off, a
+  # line from when nixpkgs' installer profile ran a supplicant of its own: every Wi-Fi
+  # card then stayed "unavailable" in the live session, and a computer without a cable
+  # had no network to install with.
   networking.networkmanager.enable = true;
-  networking.wireless.enable = lib.mkForce false;
   networking.hostName = "slateos-live";
 
   # hiPrio: the system tools have a slateos-install too (the front end for nixos-install
@@ -182,6 +199,9 @@ in
     # path's info directory, the initrd's tools, …); for the small ones, the tools a
     # dry run of an installation asked a binary cache for.
     ++ (with installed.config.system; [ build.toplevel.inputDerivation path.inputDerivation build.etc.inputDerivation build.initialRamdisk.inputDerivation ])
+    # And what a PC's scan adds to that system: what it runs, and what goes into its
+    # initrd (the microcode is in front of the archive, not something it refers to).
+    ++ lib.concatMap (pc: with pc.config.system; [ build.toplevel build.initialRamdisk.inputDerivation ]) onPCs
     ++ (with pkgs; [ lndir makeShellWrapper findXMLCatalogs kmod.dev nukeReferences remarshal libxslt.bin ])
     # And what putting an agent program together takes besides the program itself
     # (the tools of its recipe, and of the download's), so that only the one file
