@@ -1153,16 +1153,21 @@ fn focus_point(win: &Window) -> Result<FocusPlan> {
             && y >= r.y as f64
             && y < (r.y + r.height) as f64
     };
+    // And what lies over every window: a notification card in the corner covers a
+    // title bar as a window would, and a click there closed the card instead of
+    // focusing the window ("could not focus").
+    let over = sway::layers_above(me.output.as_deref().unwrap_or(""));
     let covered = |x: f64, y: f64| {
-        above.iter().any(|g| {
-            let bar = sway::Rect {
-                x: ws.x + g.deco.x,
-                y: ws.y + g.deco.y,
-                width: g.deco.width,
-                height: g.deco.height,
-            };
-            inside(x, y, &g.rect) || (g.deco.height > 0 && inside(x, y, &bar))
-        })
+        over.iter().any(|r| inside(x, y, r))
+            || above.iter().any(|g| {
+                let bar = sway::Rect {
+                    x: ws.x + g.deco.x,
+                    y: ws.y + g.deco.y,
+                    width: g.deco.width,
+                    height: g.deco.height,
+                };
+                inside(x, y, &g.rect) || (g.deco.height > 0 && inside(x, y, &bar))
+            })
     };
     let y = centre.1;
     if !covered(centre.0, y) {
@@ -1177,7 +1182,7 @@ fn focus_point(win: &Window) -> Result<FocusPlan> {
     }
     if win.location != "background" {
         anyhow::bail!(
-            "{} ({}) is covered by other windows; click inside it where it is visible, or move the windows above it",
+            "{} ({}) is covered by other windows or by what lies over them (a notification, the Slate prompt); click inside it where it is visible, or move what is above it",
             win.id,
             win.title
         );

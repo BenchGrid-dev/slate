@@ -193,6 +193,49 @@ pub struct WorkspaceGeometry {
     pub output: Option<String>,
 }
 
+/// What lies over the windows of an output: the layer surfaces above them (the menu
+/// bar, the dock, notification cards, the Slate prompt), in layout coordinates. A click
+/// there reaches that surface, not the window under it.
+pub fn layers_above(output: &str) -> Vec<Rect> {
+    let Ok(root) = ipc(4, "") else {
+        return vec![];
+    };
+    let mut found = vec![];
+    for o in root
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if o.get("name").and_then(Value::as_str) != Some(output) {
+            continue;
+        }
+        // A layer surface's extent is relative to its output.
+        let origin = o.get("rect").map(rect);
+        let (ox, oy) = origin.map(|r| (r.x, r.y)).unwrap_or((0, 0));
+        for l in o
+            .get("layer_shell_surfaces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let layer = l.get("layer").and_then(Value::as_str).unwrap_or("");
+            if layer != "top" && layer != "overlay" {
+                continue;
+            }
+            if let Some(extent) = l.get("extent").map(rect) {
+                found.push(Rect {
+                    x: ox + extent.x,
+                    y: oy + extent.y,
+                    width: extent.width,
+                    height: extent.height,
+                });
+            }
+        }
+    }
+    found
+}
+
 /// All windows with a foreign toplevel identifier, plus outputs.
 pub fn tree() -> Result<(Vec<WindowGeometry>, Vec<OutputGeometry>)> {
     let (w, o, _) = tree_full()?;

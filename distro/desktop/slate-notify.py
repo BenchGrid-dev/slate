@@ -8,8 +8,8 @@
 The desktop's notification service (org.freedesktop.Notifications). What an application
 or Slate announces appears top-right as a card: its icon or picture, who it is from,
 the text, its actions as buttons, and a button that closes it. A card leaves by itself
-after a few seconds (not while the pointer rests on it, and not at all when it is
-critical or asks to stay) and is then still in the notification centre, which a click
+after a few seconds, or after the time its sender asked for (not while the pointer
+rests on it, and not at all when it asks to stay or is critical and names no time) and is then still in the notification centre, which a click
 on the clock opens: everything since login, newest first, each to be removed or all at
 once.
 
@@ -138,8 +138,10 @@ class Note:
         self.entry = hints.get("desktop-entry") or ""
         self.transient = bool(hints.get("transient"))
         self.resident = bool(hints.get("resident"))
-        # -1: ours to choose; 0: until it is closed. A critical one stays too.
-        if timeout == 0 or self.urgency >= 2:
+        # 0: until it is closed; a number: what its sender asked for; -1: ours to choose,
+        # and then a critical one stays. (Staying whatever was asked kept every "Slate
+        # needs your approval" on the screen long after it was answered.)
+        if timeout == 0 or (timeout < 0 and self.urgency >= 2):
             self.seconds = 0
         else:
             self.seconds = DEFAULT_SECONDS if timeout < 0 else max(2, round(timeout / 1000))
