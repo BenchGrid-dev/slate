@@ -2,7 +2,7 @@
 
 `install_test.py` installs SlateOS from its image in QEMU and boots what was installed. It is the test of the path a new user takes, so it changes nothing about the image: no test hooks, no special boot options.
 
-A virtual machine is not a PC, and two of the differences cost the first person who installed 0.3.1 on one their installation: it has no Wi-Fi card, and the scan of its hardware asks for less than a PC's (no processor microcode). The test stands in for both from inside the live session, as root may: a simulated Wi-Fi card (the kernel's `mac80211_hwsim`), and with `--pc` a `systemd-detect-virt` that answers "none", so that the installation is made for a PC.
+A virtual machine is not a PC, and two of the differences cost the first person who installed 0.3.1 on one their installation: it has no Wi-Fi card, and the scan of its hardware asks for less than a PC's (no processor microcode). The test stands in for both from inside the live session, as root may: a simulated Wi-Fi card (the kernel's `mac80211_hwsim`), and with `--pc` a hardware scan that runs with a `systemd-detect-virt` that answers "none", so that the installation is made for a PC. Only the scan sees it: a `nixos-generate-config` earlier on `PATH` runs the real one in a mount namespace of its own.
 
 | Step | What happens | Oracle |
 |---|---|---|

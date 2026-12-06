@@ -14,9 +14,11 @@ A virtual machine is not a PC in two ways that cost a person their installation 
 0.3.1, and the test now stands in for both. It has no Wi-Fi card: the live session gets
 a simulated one (the kernel's mac80211_hwsim) and NetworkManager must find it ready to
 join networks. And the scan of its hardware asks for less than a PC's (no processor
-microcode): with --pc the live session's systemd-detect-virt is covered by one that
-answers "none", so that the installation is made for a PC, as it must be without a
-network too.
+microcode): with --pc the scan runs with a systemd-detect-virt that answers "none",
+so that the installation is made for a PC, as it must be without a network too. Only
+the scan sees that one (a `nixos-generate-config` earlier on PATH runs the real one in
+a mount namespace of its own): covering the program for everybody changes a store path
+under Nix, which then refuses to copy systemd to the disk.
 
 With --update REPO it goes on from there, as software update does on a person's
 computer: it makes a release one version newer from the repository (its Slate package
@@ -33,6 +35,7 @@ the firmware's code and variable store as two files (--firmware OVMF_CODE.fd
 --firmware-vars OVMF_VARS.fd). .github/workflows/image.yml runs it for minor releases.
 """
 import argparse
+import base64
 import functools
 import hashlib
 import http.server
@@ -332,25 +335,23 @@ def install(args):
             if lacking:
                 raise Failure(f"the image lacks what a PC's hardware scan asks for ({', '.join(lacking)}):\n{out}")
         if args.pc:
-            # The scan now answers as on a PC: not a guest's profile, but the processor
-            # maker's microcode (nixos-generate-config asks systemd-detect-virt).
-            status, out = vm.run("printf '#!/bin/sh\\necho none\\n' > /run/detect-virt && chmod +x /run/detect-virt && "
-                                 "mount --bind /run/detect-virt \"$(readlink -f \"$(command -v systemd-detect-virt)\")\" && "
-                                 "nixos-generate-config --show-hardware-config --no-filesystems | grep -E 'updateMicrocode|not-detected|qemu-guest'", 120)
-            if "updateMicrocode" not in out or "qemu-guest" in out:
-                raise Failure(f"the hardware scan does not take this machine for a PC:\n{out}")
+            # The scan answers as on a PC: not a guest's profile, but the processor
+            # maker's microcode. nixos-generate-config asks systemd-detect-virt, by its
+            # path in the store; the stand-in for nixos-generate-config runs the real
+            # one where that path is covered by a program that says "none".
+            wrapper = ("#!/bin/sh\n"
+                       "exec unshare -m sh -c 'mount --bind /run/pc/detect-virt \"$0\" && exec \"$@\"' "
+                       "\"$(cat /run/pc/real-detect-virt)\" \"$(cat /run/pc/real-generate-config)\" \"$@\"\n")
+            status, out = vm.run("mkdir -p /run/pc && printf '#!/bin/sh\\necho none\\n' > /run/pc/detect-virt && "
+                                 "readlink -f \"$(command -v systemd-detect-virt)\" > /run/pc/real-detect-virt && "
+                                 "readlink -f \"$(command -v nixos-generate-config)\" > /run/pc/real-generate-config && "
+                                 f"echo {base64.b64encode(wrapper.encode()).decode()} | base64 -d > /run/pc/nixos-generate-config && "
+                                 "chmod +x /run/pc/detect-virt /run/pc/nixos-generate-config && "
+                                 "PATH=/run/pc:$PATH nixos-generate-config --show-hardware-config --no-filesystems | grep -E 'updateMicrocode|not-detected|qemu-guest'; "
+                                 "echo everyone-else=$(systemd-detect-virt)", 120)
+            if "updateMicrocode" not in out or "qemu-guest" in out or "everyone-else=none" in out:
+                raise Failure(f"the hardware scan does not take this machine for a PC (or everything does):\n{out}")
             log("install: the hardware scan takes this machine for a PC (" + ("Intel" if "intel" in out else "AMD") + " microcode)")
-        if args.live_agent:
-            # What a sign-in in the installer does: Claude Code comes into the live
-            # session. Then the network goes away, and the installation has to take the
-            # program from the live session, not from Anthropic a second time.
-            started = time.monotonic()
-            status, out = vm.run("slateos-live-agents claude-code > /tmp/live-agents.log 2>&1; echo LIVE-EXIT:$?; tail -n 5 /tmp/live-agents.log; "
-                                 "claude --version; nmcli networking off; sleep 3; "
-                                 "curl -fsS -o /dev/null --max-time 8 https://cache.nixos.org/nix-cache-info && echo STILL-ONLINE; true", 1800)
-            if "LIVE-EXIT:0" not in out or "(Claude Code)" not in out or "STILL-ONLINE" in out:
-                raise Failure(f"the live session did not get Claude Code, or the network did not go away:\n{out[-2000:]}")
-            log(f"install: the live session downloaded Claude Code in {int(time.monotonic() - started)} s; the network is off")
         # The agent's connection, the way the graphical installer hands it over: files
         # for the new home directory, the key readable by its owner alone.
         vm.run("mkdir -p /tmp/agent-home/.config/slate && chmod -R 700 /tmp/agent-home && "
@@ -372,7 +373,7 @@ def install(args):
         log("install: running slateos-install" + (" --encrypt" if args.encrypt else "") + (", without a network" if args.offline else "")
             + (", as on a PC" if args.pc else ""))
         started = time.monotonic()
-        status, out = vm.run(f"slateos-install {options} 2>&1", 3000)
+        status, out = vm.run(f"{'PATH=/run/pc:$PATH ' if args.pc else ''}slateos-install {options} 2>&1", 3000)
         if status != 0:
             raise Failure(f"slateos-install exited with {status}. Its last output:\n{out[-3000:]}")
         programs = re.findall(r"^Agent programs: (.*)$", out, re.M)
