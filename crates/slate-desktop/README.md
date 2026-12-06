@@ -31,7 +31,7 @@ Most toolkits bind every seat that exists when they start, so they take the agen
 
 ## The locked screen
 
-While a screen locker runs (swaylock), the person decides what the agent may do in windows: `agentWhileLocked` in the system's settings.json, which only root writes (`slateos-settings`, behind the person's password; SlateOS's Settings, AI), or `services.slate.desktop.agentWhileLocked`. Without either, `pause`.
+While a lock screen runs (SlateOS's `slate-locker`, or swaylock), the person decides what the agent may do in windows: `agentWhileLocked` in the system's settings.json, which only root writes (`slateos-settings`, behind the person's password; SlateOS's Settings, AI), or `services.slate.desktop.agentWhileLocked`. Without either, `pause`.
 
 | Choice | The agent may |
 |---|---|

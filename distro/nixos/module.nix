@@ -345,14 +345,49 @@ let
       swaymsg ${lib.escapeShellArg "exec ${command}"}
     '') (lib.optional cfg.desktop.welcome "slate-welcome --first-run" ++ cfg.desktop.atLogin)}
   '';
-  # The lock screen: the desktop, blurred and darkened, a large clock; Super+L. No font
-  # size: swaylock-effects then sizes the time and the date from the ring, at any scale.
-  # `--idle` (the idle timer): input in the first five seconds dismisses it unasked.
-  slateLock = pkgs.writeShellScriptBin "slate-lock" ''
-    ${lib.optionalString (!cfg.desktop.screenLock) "exit 0  # services.slate.desktop.screenLock = false"}
-    grace=""
-    [ "$1" = --idle ] && grace="--grace 5"
-    exec ${swaylockPatched}/bin/swaylock --daemonize $grace \
+  # The lock screen (slate-locker.py): the wallpaper out of focus, the time, who is
+  # logged in, a field for the password. GTK4, the compositor's session lock through
+  # gtk4-layer-shell, PAM for the password.
+  slateLocker = pkgs.stdenv.mkDerivation {
+    pname = "slate-locker";
+    version = pkg.version;
+    src = ../desktop/slate-locker.py;
+    dontUnpack = true;
+    nativeBuildInputs = [ pkgs.wrapGAppsHook4 pkgs.gobject-introspection ];
+    buildInputs = [ pkgs.gtk4 pkgs.gtk4-layer-shell pkgs.gdk-pixbuf (pkgs.python3.withPackages (ps: [ ps.pygobject3 ps.python-pam ])) ];
+    # gtk4-layer-shell must be loaded before GTK opens the display.
+    preFixup = ''
+      gappsWrapperArgs+=(--set LD_PRELOAD "${pkgs.gtk4-layer-shell}/lib/libgtk4-layer-shell.so")
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      cp $src $out/bin/slate-locker
+      chmod +x $out/bin/slate-locker
+    '';
+    # As packaged it finds what it imports, PAM's library among it: a lock screen that
+    # cannot start is found when the system is built, not when the screen should lock.
+    doInstallCheck = true;
+    installCheckPhase = ''
+      PYTHONDONTWRITEBYTECODE=1 python3 -c "
+      import importlib.machinery, importlib.util
+      loader = importlib.machinery.SourceFileLoader('locker', '$out/bin/.slate-locker-wrapped')
+      loader.exec_module(importlib.util.module_from_spec(importlib.util.spec_from_loader('locker', loader)))
+      import pam
+      pam.pam()
+      "
+    '';
+    meta.mainProgram = "slate-locker";
+  };
+  # What keeps a lock screen up while the session is locked: SlateOS's, and should that
+  # not take the lock or die while it holds it (the compositor then keeps the screens
+  # locked, with nothing to type a password into), swaylock in its place, which takes
+  # over a lock left behind. `--idle` (the idle timer): input in the first five seconds
+  # dismisses SlateOS's unasked. The stand-in has no such seconds: it may come hours
+  # into a lock.
+  slateLockScreens = pkgs.writeShellScript "slate-lock-screens" ''
+    run="''${XDG_RUNTIME_DIR:-/tmp}"
+    ${slateLocker}/bin/slate-locker "$@" && exit 0
+    ${swaylockPatched}/bin/swaylock --daemonize \
       --screenshots --effect-blur 14x4 --effect-vignette 0.35:0.65 --fade-in 0.25 \
       --clock --timestr "%H:%M" --datestr "%A, %-d %B" --font "Inter Display" \
       --indicator --indicator-idle-visible --indicator-radius 120 --indicator-thickness 4 \
@@ -362,6 +397,23 @@ let
       --line-ver-color 00000000 --line-wrong-color 00000000 --separator-color 00000000 \
       --text-color ffffffee --text-clear-color ffffffee --text-ver-color ffffffee --text-wrong-color ffffffee \
       --text-caps-lock-color ffffffee --show-failed-attempts --ignore-empty-password
+    touch "$run/slate-lock.ready"
+  '';
+  # Super+L, the idle timer, before sleep: lock, and return once the session is locked
+  # (the computer goes to sleep after this returns). One lock screen at a time: whoever
+  # holds the file is it, and a second call has nothing to do.
+  slateLock = pkgs.writeShellScriptBin "slate-lock" ''
+    ${lib.optionalString (!cfg.desktop.screenLock) "exit 0  # services.slate.desktop.screenLock = false"}
+    run="''${XDG_RUNTIME_DIR:-/tmp}"
+    exec 9> "$run/slate-lock.lock"
+    ${pkgs.util-linux}/bin/flock -n 9 || exit 0
+    rm -f "$run/slate-lock.ready"
+    ${pkgs.util-linux}/bin/setsid -f ${slateLockScreens} "$@" > /dev/null 2>&1
+    for _ in $(seq 1 80); do
+      [ -e "$run/slate-lock.ready" ] && exit 0
+      sleep 0.1
+    done
+    exit 0
   '';
   # Away from the computer: the lock after so many seconds without input on the
   # person's seat (seat0; the agent's activity does not count), the screens off after
@@ -1186,7 +1238,8 @@ in
         TrayFont = "Sans Medium 10";
       };
     };
-    # The lock screen authenticates through PAM.
+    # The lock screen authenticates through PAM (and swaylock, which stands in for it).
+    security.pam.services.slate-lock = lib.mkIf cfg.desktop.enable { };
     security.pam.services.swaylock = lib.mkIf cfg.desktop.enable { };
     # Brightness keys: swayosd's rule lets the video group (the desktop user) set the backlight.
     services.udev.packages = lib.mkIf cfg.desktop.enable [ pkgs.swayosd ];

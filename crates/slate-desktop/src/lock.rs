@@ -80,8 +80,12 @@ pub fn locked() -> bool {
     procs.flatten().any(|p| {
         let path = p.path();
         let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
-        matches!(comm.trim(), "swaylock" | ".swaylock-wrapp")
-            && std::fs::metadata(&path).map(|m| m.uid()).ok() == uid
+        // SlateOS's lock screen (it names itself; before that it is its wrapper's
+        // script), and swaylock, which stands in for it.
+        matches!(
+            comm.trim(),
+            "slate-locker" | ".slate-locker-w" | "swaylock" | ".swaylock-wrapp"
+        ) && std::fs::metadata(&path).map(|m| m.uid()).ok() == uid
     })
 }
 
