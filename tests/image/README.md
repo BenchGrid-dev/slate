@@ -7,6 +7,7 @@ A virtual machine is not a PC, and two of the differences cost the first person 
 | Step | What happens | Oracle |
 |---|---|---|
 | Boot the image | Firmware (UEFI), the boot menu's default entry, the live system | a login prompt on the live system's console; the image names the agent programs and holds neither (`slateos-live-agents --status`, the store's listing) |
+| The graphical installer | Nothing: sway starts its welcome at login | its process is running in the live session (`live.png` shows the screen); the package itself checks, when it is built, that the program finds what it imports |
 | Wi-Fi in the live session | A simulated Wi-Fi card appears; a network is saved, to look for later | NetworkManager finds the card ready to join networks (`disconnected`; without a supplicant it says `unavailable`) |
 | What a PC needs (x86_64) | The store's listing; with `--pc` the hardware scan is made to answer as on a PC | the microcode of both processor makers and the Intel NPU driver are on the image; the scan writes a microcode line and no guest profile |
 | A refusal (`--offline`) | `slateos-install --apps full` without a network | exit status 1, "Not installed, and nothing on … was changed", and the disk has no partition |

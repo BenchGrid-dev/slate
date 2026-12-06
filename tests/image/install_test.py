@@ -304,6 +304,19 @@ def install(args):
         if status != 0 or not disk.startswith("/dev/"):
             raise Failure(f"the live system does not see the target disk:\n{out}")
         log(f"install: live system: {out.strip().splitlines()[0]}; target disk {disk}")
+        # The welcome is on the screen: the graphical installer runs in the live session
+        # (sway starts it at login). This test installs from the console, so nothing
+        # else here starts that program: the 0.3.2 draft's could not import its own
+        # modules, no window ever opened, and every installation below still passed.
+        tries = int(40 * args.patience)
+        status, out = vm.run(f"for i in $(seq 1 {tries}); do pgrep -f '[.]slateos-installer-wrapped' > /dev/null && break; sleep 3; done; "
+                             "sleep 8; echo welcome=$(pgrep -cf '[.]slateos-installer-wrapped'); "
+                             "journalctl -b --no-pager -g 'slateos-installer|ModuleNotFoundError' 2> /dev/null | tail -n 4", int(200 * args.patience) + 60)
+        if not re.search(r"welcome=[1-9]", out):
+            vm.screenshot("live.png")
+            raise Failure(f"the graphical installer is not running in the live session (its welcome opens at login):\n{out}")
+        vm.screenshot("live.png")
+        log("install: the graphical installer runs in the live session (its welcome is open)")
         # The image holds no agent program: Claude Code is not SlateOS's to hand on. It
         # names them (which version, where from) and an installation downloads them.
         # (The store path itself: the stand-in that holds its build tools,

@@ -47,7 +47,10 @@ let
     buildInputs = [ pkgs.gtk4 pkgs.libadwaita (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ];
     installPhase = ''
       mkdir -p $out/bin $out/share/applications $out/lib/slate
-      cp ${../desktop/slate_agent.py} ${../desktop/slate_network.py} $out/lib/slate/
+      # Under their own names: a file from the source arrives in the store as
+      # "<hash>-slate_agent.py", and copied as it is the program cannot import it.
+      cp ${../desktop/slate_agent.py} $out/lib/slate/slate_agent.py
+      cp ${../desktop/slate_network.py} $out/lib/slate/slate_network.py
       substitute $src $out/bin/slateos-installer \
         --subst-var-by lib $out/lib/slate \
         --subst-var-by install ${installer}/bin/slateos-install \
@@ -64,6 +67,16 @@ let
       StartupWMClass=dev.benchgrid.slate.Installer
       Categories=System;
       EOF
+    '';
+    # The program as packaged finds everything it imports (the 0.3.2 draft's did not:
+    # see above; nothing else starts the graphical installer before a person does).
+    doInstallCheck = true;
+    installCheckPhase = ''
+      PYTHONDONTWRITEBYTECODE=1 python3 -c "
+      import importlib.machinery, importlib.util
+      loader = importlib.machinery.SourceFileLoader('installer', '$out/bin/.slateos-installer-wrapped')
+      loader.exec_module(importlib.util.module_from_spec(importlib.util.spec_from_loader('installer', loader)))
+      "
     '';
     meta.mainProgram = "slateos-installer";
   };
