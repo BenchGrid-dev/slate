@@ -40,7 +40,7 @@ pub struct State {
 
 pub type Shared = Arc<Mutex<State>>;
 
-/// Best-effort desktop notification through notify-send (mako etc). Silent if unavailable
+/// Best-effort desktop notification through notify-send (slate-notify on SlateOS). Silent if unavailable
 /// or disabled with SLATE_NOTIFY=0.
 fn notify(summary: &str, body: &str, urgency: &str) {
     if std::env::var("SLATE_NOTIFY")

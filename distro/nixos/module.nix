@@ -250,7 +250,7 @@ let
     while :; do ${pkgs.soteria}/bin/soteria; sleep 2; done
   '';
   # The supervised services of a session, (re)started when it begins.
-  sessionUnits = [ "slate-desktop.service" "slate-panel.service" "slate-dock.service" "slate-apps.service"
+  sessionUnits = [ "slate-desktop.service" "slate-notify.service" "slate-panel.service" "slate-dock.service" "slate-apps.service"
     "slate-idle.service" "slate-battery.service" "slate-mirror.service" ]
     ++ lib.optional (inputMethods != [ ]) "slate-input-method.service"
     ++ lib.optionals cfg.update.enable [ "slate-update-notify.path" "slate-update-notify.service" ];
@@ -274,7 +274,7 @@ let
       swaymsg workspace number 1
     }
     screen
-    # The person's theme, rebuilt from this version's system files (mako, fuzzel, waybar
+    # The person's theme, rebuilt from this version's system files (fuzzel, waybar
     # and foot read per-user copies that slate-theme writes).
     ${slateTheme}/bin/slate-theme apply >/dev/null
     systemctl --user import-environment PATH WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID
@@ -569,6 +569,24 @@ let
     '';
     meta.mainProgram = "slate-dock";
   };
+  # The notification service: the cards top-right and the centre behind the clock.
+  slateNotify = pkgs.stdenv.mkDerivation {
+    pname = "slate-notify";
+    version = pkg.version;
+    src = ../desktop/slate-notify.py;
+    dontUnpack = true;
+    nativeBuildInputs = [ pkgs.wrapGAppsHook4 pkgs.gobject-introspection ];
+    buildInputs = [ pkgs.gtk4 pkgs.gtk4-layer-shell pkgs.gdk-pixbuf (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ];
+    preFixup = ''
+      gappsWrapperArgs+=(--set LD_PRELOAD "${pkgs.gtk4-layer-shell}/lib/libgtk4-layer-shell.so")
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      cp $src $out/bin/slate-notify
+      chmod +x $out/bin/slate-notify
+    '';
+    meta.mainProgram = "slate-notify";
+  };
   dockDefaults = pkgs.writeText "dock.json" (builtins.toJSON {
     pinned = cfg.desktop.dockFirst ++ [ "slate:launcher" "thunar.desktop" "firefox.desktop" "foot.desktop" ]
       ++ lib.optionals (cfg.desktop.apps == "full") [ "thunderbird.desktop" "writer.desktop" ]
@@ -611,7 +629,7 @@ in
       default = false;
       description = ''
         The Slate desktop profile: sway configured as a conventional stacking desktop
-        (floating windows with title bars), waybar panel, fuzzel launcher, mako
+        (floating windows with title bars), waybar panel, fuzzel launcher, SlateOS's notifications
         notifications, wallpaper, fonts and icons, Firefox, Thunar, a text editor,
         and a graphical login into sway.
       '';
@@ -910,14 +928,14 @@ in
 
     environment.systemPackages = [ pkg slateosTools pkgs.btrfs-progs ] ++ cfg.agents
       ++ lib.optionals cfg.desktop.enable (with pkgs; [
-        slateSettings slateWelcome slateShell slateDock slateAskpass slateosSession slateosSessionStart slateTheme slateApps dconf
+        slateSettings slateWelcome slateShell slateDock slateNotify slateAskpass slateosSession slateosSessionStart slateTheme slateApps dconf
         slateLock slateSessionMenu swayosd slateIdle slateIdleWait slateScreens slateBattery slateosSettings
         # Advanced network settings (VPN, 802.1X, static addresses), from Settings, Network.
         networkmanagerapplet
         # An app store for Flathub.
         bazaar
         soteria
-        waybar fuzzel mako swaybg grim slurp wl-clipboard libnotify
+        waybar fuzzel swaybg grim slurp wl-clipboard libnotify
         # The minimal set: every app here exposes an accessibility tree and binds every
         # seat (GTK3), so the agent can work in them without borrowing the user's input.
         firefox (lib.hiPrio thunarPatched) mousepad imv pavucontrol wl-mirror
@@ -1096,7 +1114,6 @@ in
       "xdg/waybar/style.css".source = ../desktop/waybar/style.css;
       "xdg/waybar/style-light.css".source = ../desktop/waybar/style-light.css;
       "xdg/fuzzel/fuzzel.ini".source = ../desktop/fuzzel/fuzzel.ini;
-      "xdg/mako/config".source = ../desktop/mako/config;
       "xdg/foot/foot.ini".source = ../desktop/foot/foot.ini;
       "slate/wallpaper-dark.jpg".source = ../desktop/wallpaper-dark.jpg;
       "slate/wallpaper-light.jpg".source = ../desktop/wallpaper-light.jpg;
@@ -1230,6 +1247,20 @@ in
         ExecStart = "${slateIdle}/bin/slate-idle";
         Restart = "always";
         RestartSec = 1;
+      };
+    };
+
+    # Notifications (org.freedesktop.Notifications): the cards and the centre.
+    systemd.user.services.slate-notify = lib.mkIf cfg.desktop.enable {
+      description = "SlateOS notifications";
+      partOf = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
+      path = [ pkg "/run/wrappers" "/etc/profiles/per-user/%u" "/run/current-system/sw" ];
+      serviceConfig = {
+        ExecStart = "${slateNotify}/bin/slate-notify";
+        Restart = "always";
+        RestartSec = 1;
+        KillMode = "process";
       };
     };
 

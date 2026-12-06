@@ -137,7 +137,6 @@ include ~/.config/slate/sway.d/*.conf
 # It also opens the first terminal: sway puts a window on the workspace that was focused
 # when its command was exec'd, and at this point that is the background screen.
 exec slateos-session-start
-exec mako
 # Volume and brightness pop-up, above the dock.
 exec swayosd-server --style /etc/slate/swayosd.css --top-margin 0.74
 exec sleep 3 && slate-shell --hidden

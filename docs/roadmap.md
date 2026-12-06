@@ -57,7 +57,7 @@ Dates are intentions, not promises. Everything here is open for discussion. Rele
 - [x] Phase 1: sway as a stacking desktop, waybar, fuzzel, mako, wallpaper, greetd autologin, `services.slate.desktop.enable`
 - [x] Phase 2: the Slate prompt (Siri-style overlay: one exchange at a time, approvals as buttons, passive reappearance, click-elsewhere dismiss), panel status module, settings app (display with confirm-or-revert and a HiDPI preset, sound, network, memories)
 - [x] Phase 3: SlateOS identity, quiet dark theme (Inter, JetBrains Mono, Font Awesome), AI settings page (backend, models, sign-in, verbose, bypass approvals)
-- [ ] Slate's own notification surface for terminal tasks (mako today)
+- [ ] Slate's own notification surface for terminal tasks (they are cards of `slate-notify` today, like any application's)
 - [ ] Rust rewrite of the prompt and settings once the design settles
 - [ ] Agent-aware window markers and "hand this window to the agent"
 

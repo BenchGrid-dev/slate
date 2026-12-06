@@ -12,8 +12,9 @@
 What a theme touches: GTK and libadwaita apps (the color-scheme and gtk-theme keys the
 settings portal serves, and gtk-application-prefer-dark-theme in GTK4's settings.ini for
 GTK4 apps without libadwaita), sway's window colours and background, waybar's style, foot's
-colours (foot follows the portal on its own), mako and fuzzel. Everything is written to
-the user's own config so it survives logins and never touches /etc.
+colours (foot follows the portal on its own) and fuzzel. Everything is written to
+the user's own config so it survives logins and never touches /etc. The dock, the
+notifications and the Slate prompt read the saved choice (theme.json) themselves.
 """
 import json
 import os
@@ -25,7 +26,6 @@ HOME = os.path.expanduser("~")
 STATE = os.path.join(HOME, ".config/slate/theme.json")
 SWAY_D = os.path.join(HOME, ".config/slate/sway.d/theme.conf")
 WAYBAR_USER = os.path.join(HOME, ".config/waybar")
-MAKO_USER = os.path.join(HOME, ".config/mako/config")
 FUZZEL_USER = os.path.join(HOME, ".config/fuzzel/fuzzel.ini")
 FOOT_USER = os.path.join(HOME, ".config/foot/foot.ini")
 GTK4_USER = os.path.join(HOME, ".config/gtk-4.0/settings.ini")
@@ -46,7 +46,6 @@ THEMES = {
             "client.urgent #e5a35a #e5a35a #13151b #e5a35a #e5a35a",
         ],
         "waybar_css": "style.css",
-        "mako": {"background-color": "#1f1f23d9", "text-color": "#f2f2f7", "border-color": "#ffffff1f", "progress-color": "over #7c9cf5"},
         "fuzzel": {"background": "1f1f23e0", "text": "f2f2f7ff", "placeholder": "8e8e93ff", "prompt": "8fa7f0ff", "input": "f2f2f7ff",
                    "match": "aec2ffff", "selection": "7c9cf540", "selection-text": "ffffffff", "selection-match": "d4dfffff", "border": "ffffff1f"},
     },
@@ -59,7 +58,6 @@ THEMES = {
             "client.urgent #e5a35a #e5a35a #13151b #e5a35a #e5a35a",
         ],
         "waybar_css": "style-light.css",
-        "mako": {"background-color": "#f7f7f9e6", "text-color": "#1d1d1f", "border-color": "#0000001a", "progress-color": "over #3b6de8"},
         "fuzzel": {"background": "f7f7f9eb", "text": "1d1d1fff", "placeholder": "8e8e93ff", "prompt": "3b6de8ff", "input": "1d1d1fff",
                    "match": "2f5bd0ff", "selection": "3b6de826", "selection-text": "1d1d1fff", "selection-match": "2f5bd0ff", "border": "0000001a"},
     },
@@ -250,24 +248,6 @@ def apply(state):
             f.write("\n[colors-dark]\nalpha=1.0\n\n[colors-light]\nalpha=1.0\n")
     import signal as _sig
     signal_processes(("foot", ".foot-wrapped", "footclient"), _sig.SIGUSR1 if state["theme"] == "dark" else _sig.SIGUSR2)
-
-    # mako: rewrite the user's config from the system one with the theme's colours.
-    base = "/etc/xdg/mako/config"
-    if os.path.exists(base):
-        os.makedirs(os.path.dirname(MAKO_USER), exist_ok=True)
-        out = []
-        for line in open(base):
-            key = line.split("=", 1)[0].strip()
-            if key in t["mako"] and not line.startswith("["):
-                val = t["mako"][key]
-                if key == "background-color" and reduced(state):
-                    val = opaque(val)
-                out.append(f"{key}={val}\n")
-            else:
-                out.append(line)
-        with open(MAKO_USER, "w") as f:
-            f.writelines(out)
-        run(["makoctl", "reload"])
 
     # fuzzel: same, colours section.
     base = "/etc/xdg/fuzzel/fuzzel.ini"

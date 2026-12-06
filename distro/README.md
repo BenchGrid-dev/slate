@@ -1,6 +1,6 @@
 # SlateOS on NixOS
 
-SlateOS is built on NixOS. This directory holds the NixOS module (`nixos/module.nix`), the desktop profile (`desktop/`: sway, waybar, fuzzel, mako, foot, wallpaper), the settings app, the Slate prompt, the password dialog, and the live/installer image (`iso/`). The module turns any NixOS machine into SlateOS; the image installs it on a blank disk.
+SlateOS is built on NixOS. This directory holds the NixOS module (`nixos/module.nix`), the desktop profile (`desktop/`: sway, waybar, fuzzel, foot, wallpaper), the notifications (`slate-notify`), the settings app, the Slate prompt, the password dialog, and the live/installer image (`iso/`). The module turns any NixOS machine into SlateOS; the image installs it on a blank disk.
 
 ```nix
 # flake.nix of your system
@@ -34,7 +34,7 @@ SlateOS is built on NixOS. This directory holds the NixOS module (`nixos/module.
 
 ## What `services.slate.desktop.enable` adds
 
-- sway configured as a conventional stacking desktop (floating windows with title bars), a quiet dark theme (Inter, JetBrains Mono, Font Awesome icons, dark GTK/libadwaita via dconf), waybar as the top panel (workspaces, clock, network, sound, the Slate status), `slate-dock` as the dock (pinned apps and open windows), fuzzel, mako, foot. With `desktop.effects` (the default) the session runs SwayFX, built with a SlateOS patch that puts minimize, maximize and close buttons at the right of every title bar; apps that draw their own title bar show the same three. Maximize fills the space between the panel and the dock (a double click on a title bar does too); a minimized window waits in sway's scratchpad until its dock icon brings it back.
+- sway configured as a conventional stacking desktop (floating windows with title bars), a quiet dark theme (Inter, JetBrains Mono, Font Awesome icons, dark GTK/libadwaita via dconf), waybar as the top panel (workspaces, clock, network, sound, the Slate status), `slate-dock` as the dock (pinned apps, the open ones, minimized windows as small pictures, the trash; an icon's name shows while the pointer rests on it), `slate-notify` for notifications (cards top-right that can be closed and that stand below the Slate prompt while it is open; a click on the clock opens the notification centre, everything since login), fuzzel, foot. With `desktop.effects` (the default) the session runs SwayFX, built with a SlateOS patch that puts minimize, maximize and close buttons at the right of every title bar; apps that draw their own title bar show the same three. Maximize fills the space between the panel and the dock (a double click on a title bar does too); a minimized window waits in sway's scratchpad until its dock icon brings it back.
 - Applications, chosen so that the agent can work in them: each exposes an accessibility tree and has a command-line or D-Bus path for the common tasks. `desktop.apps = "minimal"` installs Firefox, Thunar, Mousepad, imv and pavucontrol; `"full"` (the default) adds LibreOffice, Thunderbird (mail, calendar, contacts), zathura (PDF) and mpv. Each has an OS Skill.
 - Accessibility on for every toolkit (the bus enabled, `NO_AT_BRIDGE` unset, the Firefox/Chromium/Qt switches), so `desktop_elements` and friends see GTK3, GTK4, Firefox, LibreOffice and Qt applications.
 - `slate-desktop daemon` as a supervised user service started first by sway, so the agent seat predates every app.
@@ -50,7 +50,7 @@ Keys: `Mod+Return` terminal · `Mod+Space` launcher · `Mod+s` Slate prompt · `
 
 ## Appearance
 
-`slate-theme dark`, `slate-theme light` and `slate-theme wallpaper PATH` (or Settings → Appearance) switch the whole desktop at once and persist in `~/.config/slate/theme.json`: the colour-scheme and GTK theme keys (which GTK3, libadwaita, foot and the portal follow), sway's window colours and background (`~/.config/slate/sway.d/theme.conf`), waybar's style (`~/.config/waybar/style.css`), mako and fuzzel. The system files under `/etc/xdg` stay untouched.
+`slate-theme dark`, `slate-theme light` and `slate-theme wallpaper PATH` (or Settings → Appearance) switch the whole desktop at once and persist in `~/.config/slate/theme.json`: the colour-scheme and GTK theme keys (which GTK3, libadwaita, foot and the portal follow), sway's window colours and background (`~/.config/slate/sway.d/theme.conf`), waybar's style (`~/.config/waybar/style.css`) and fuzzel; the dock, the notifications and the Slate prompt read the saved choice themselves. The system files under `/etc/xdg` stay untouched.
 
 ## The agent's background screen
 

@@ -423,7 +423,7 @@ impl App {
         if self.json {
             return;
         }
-        // OSC 0: terminal title. mako's click action focuses the window titled "slash…".
+        // OSC 0: terminal title. A click on one of Slate's notifications focuses the window titled "slash…".
         print!("\x1b]0;slash {state}\x07");
         render::flush();
     }

@@ -7,7 +7,14 @@ answer, what Slate is doing, approvals as buttons). It appears on the panel's
 Slate button or Mod+s, and goes away when you press Esc or click anywhere else.
 While Slate works it keeps going in the background; the result and any approval
 show up in the same place without stealing your keyboard (clicks elsewhere pass
-through), and a click on them brings the keyboard back.
+through), and a click on them brings the keyboard back. A result stays until you
+close it (the button in its corner, Esc, or the panel's Slate button): it is what
+you asked for, and it used to leave after eighteen seconds or when you clicked into
+another window.
+
+While the prompt is on the screen it says how far down it reaches
+($XDG_RUNTIME_DIR/slate-shell.json), and the notifications (slate-notify) stand
+below it instead of over it.
 
 It drives `slash --serve`; the conversation itself continues across exchanges
 (the agent remembers the session), only the display is one exchange at a time.
@@ -30,7 +37,8 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 WIDTH = 460
-PASSIVE_HIDE_SECONDS = 18
+# Where the prompt says whether it is on the screen and how tall it is.
+STATE_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "slate-shell.json")
 
 CSS_LIGHT = b"""
 window.slate { background: transparent; }
@@ -59,6 +67,8 @@ entry.ask placeholder, entry.ask text placeholder { color: #8a90a0; }
 .approval button { border-radius: 8px; padding: 2px 12px; min-height: 26px; }
 .queue { background: rgba(250, 250, 252, 0.80); border: 1px solid rgba(0, 0, 0, 0.10); border-radius: 14px; padding: 8px 12px; }
 .queue-title { color: #8a90a0; font-size: 11px; font-weight: 600; }
+.card-close { min-width: 22px; min-height: 22px; padding: 0; border-radius: 11px; opacity: 0.5; color: #1d1d1f; }
+.card-close:hover { opacity: 1; }
 .queue-text { color: #1c1f27; font-size: 13px; }
 .queue-btn { min-height: 22px; min-width: 22px; padding: 0 4px; color: #6b7080; }
 """
@@ -90,32 +100,11 @@ entry.ask placeholder, entry.ask text placeholder { color: #8e8e93; }
 .approval button { border-radius: 8px; padding: 2px 12px; min-height: 26px; }
 .queue { background: rgba(30, 30, 34, 0.76); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 14px; padding: 8px 12px; }
 .queue-title { color: #6b7080; font-size: 11px; font-weight: 600; }
+.card-close { min-width: 22px; min-height: 22px; padding: 0; border-radius: 11px; opacity: 0.5; color: #f2f2f7; }
+.card-close:hover { opacity: 1; }
 .queue-text { color: #d7dae2; font-size: 13px; }
 .queue-btn { min-height: 22px; min-width: 22px; padding: 0 4px; color: #9ba1b0; }
 """
-
-
-def sway_events(kinds):
-    """Sway's events of these kinds, as they happen, read from its IPC socket. The
-    subscription lives in this process and ends with it (a `swaymsg -m` child outlived
-    a restart: systemd stops only the main process, KillMode=process)."""
-    import socket
-    import struct
-    path = os.environ.get("SWAYSOCK") or subprocess.run(
-        ["sway", "--get-socketpath"], capture_output=True, text=True, timeout=5).stdout.strip()
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.connect(path)
-        payload = json.dumps(kinds).encode()
-        s.sendall(b"i3-ipc" + struct.pack("=II", len(payload), 2) + payload)
-        f = s.makefile("rb")
-        while True:
-            head = f.read(14)
-            if len(head) < 14:
-                return
-            length, kind = struct.unpack("=II", head[6:])
-            body = f.read(length)
-            if kind & 0x80000000:  # an event; the first message answers the subscription
-                yield json.loads(body)
 
 
 def theme_is_dark(style=None):
@@ -260,7 +249,16 @@ class ShellWindow(Gtk.ApplicationWindow):
         self.activity = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=42, css_classes=["activity"], visible=False)
         self.thought = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, max_width_chars=42, css_classes=["thought"], visible=False)
         self.approval_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        for w in (self.query, self.reply, self.activity, self.thought, self.approval_box):
+        # What was asked, and the way to put the card away: it stays until then.
+        head = Gtk.Box(spacing=8)
+        self.query.set_hexpand(True)
+        head.append(self.query)
+        close = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat", "card-close"], halign=Gtk.Align.END,
+                           valign=Gtk.Align.START, hexpand=True, tooltip_text="Close")
+        close.connect("clicked", lambda *_: self.hide())
+        head.append(close)
+        self.card.append(head)
+        for w in (self.reply, self.activity, self.thought, self.approval_box):
             self.card.append(w)
         root.append(self.card)
 
@@ -298,7 +296,8 @@ class ShellWindow(Gtk.ApplicationWindow):
         self.started = 0.0
         self.tick_timer = None
         self.passive = False  # shown without keyboard focus (result or approval arrived)
-        self.hide_timer = None
+        self.said = None      # what the state file says now
+        GLib.timeout_add(250, self.say_where)
         self.approvals = {}
         self.auto = False
         self.controlling = False
@@ -307,10 +306,6 @@ class ShellWindow(Gtk.ApplicationWindow):
         # seconds (screenshots, launches) and a blocked main loop freezes the overlay,
         # which, while it holds the keyboard, freezes the whole desktop.
         threading.Thread(target=self._poll_control_thread, daemon=True).start()
-        # When the person's focus moves to another window while the prompt is shown
-        # passively, they have moved on: put the prompt away (approvals stay).
-        self.user_focus = None
-        threading.Thread(target=self._watch_user_focus, daemon=True).start()
 
     # ---- showing and hiding
     def set_shape(self, active):
@@ -330,7 +325,6 @@ class ShellWindow(Gtk.ApplicationWindow):
         except Exception:  # noqa: BLE001
             pass
         self.apply_theme_now()
-        self.cancel_hide_timer()
         self.passive = False
         self.set_shape(active=True)
         self.present()
@@ -342,26 +336,34 @@ class ShellWindow(Gtk.ApplicationWindow):
             return
         self.go_passive()
 
-    def go_passive(self, keep=False):
+    def go_passive(self):
         self.passive = True
-        # Releasing the keyboard makes the compositor hand focus back to the person's
-        # previous window, which looks like them moving on. Settle first, then watch.
-        self.user_focus = None
-        self.passive_since = time.monotonic()
         self.set_shape(active=False)
         self.set_visible(True)
-        if not keep:
-            self.arm_hide_timer()
 
     def claim_focus(self):
         if self.passive:
             self.passive = False
-            self.cancel_hide_timer()
             self.set_shape(active=True)
             self.entry.grab_focus()
 
+    def say_where(self):
+        """For the notifications: whether the prompt is on the screen, and how far down
+        it reaches (they stand below it). Asked four times a second, written on change."""
+        visible = bool(self.get_visible())
+        state = {"visible": visible, "height": (self.panel.get_height() + 8) if visible else 0}
+        if state != self.said:
+            self.said = state
+            try:
+                tmp = STATE_FILE + ".new"
+                with open(tmp, "w") as f:
+                    json.dump(state, f)
+                os.replace(tmp, STATE_FILE)
+            except OSError:
+                pass
+        return True
+
     def hide(self):
-        self.cancel_hide_timer()
         self.set_visible(False)
         self.passive = False
         if not self.busy and not self.approvals:
@@ -378,22 +380,6 @@ class ShellWindow(Gtk.ApplicationWindow):
             self.hide()
         else:
             self.show_active()
-
-    def arm_hide_timer(self):
-        self.cancel_hide_timer()
-        if not self.approvals:
-            self.hide_timer = GLib.timeout_add_seconds(PASSIVE_HIDE_SECONDS, self.on_hide_timer)
-
-    def cancel_hide_timer(self):
-        if self.hide_timer:
-            GLib.source_remove(self.hide_timer)
-            self.hide_timer = None
-
-    def on_hide_timer(self):
-        self.hide_timer = None
-        if self.passive and not self.approvals:
-            self.hide()
-        return False
 
     def on_panel_press(self, _gesture, _n, x, y):
         self.press_on_panel = True
@@ -489,7 +475,7 @@ class ShellWindow(Gtk.ApplicationWindow):
             # Hand the screen back while Slate works: no keyboard grab, no full-screen
             # surface (the agent's own clicks must reach the apps), progress stays visible.
             if self.get_visible() and not self.passive:
-                self.go_passive(keep=True)
+                self.go_passive()
         elif kind == "thinking":
             self.show_thought(ev.get("text", ""))
         elif kind == "text_delta":
@@ -508,8 +494,6 @@ class ShellWindow(Gtk.ApplicationWindow):
             card = self.approvals.pop(ev.get("id"), None)
             if card:
                 self.approval_box.remove(card)
-            if self.passive:
-                self.arm_hide_timer()
         elif kind == "note":
             text = ev.get("text", "").strip()
             if text:
@@ -532,14 +516,11 @@ class ShellWindow(Gtk.ApplicationWindow):
             self.show_activity(ev.get("stats") or "")
             if not self.get_visible():
                 self.show_passive()
-            elif self.passive:
-                self.arm_hide_timer()
             if self.tick_timer is not None:
                 GLib.source_remove(self.tick_timer)
                 self.tick_timer = None
             # Anything queued (or a steering message) goes out now.
-            if self.send_next_queued():
-                self.cancel_hide_timer()
+            self.send_next_queued()
         elif kind == "exited":
             self.busy = False
             self.set_state("idle", "offline")
@@ -580,7 +561,6 @@ class ShellWindow(Gtk.ApplicationWindow):
         self.approvals[ev["id"]] = card
         self.approval_box.append(card)
         self.card.set_visible(True)
-        self.cancel_hide_timer()
         if not self.get_visible():
             self.show_passive()
 
@@ -675,26 +655,6 @@ class ShellWindow(Gtk.ApplicationWindow):
                 self.controlling = controlling
                 GLib.idle_add(self.on_control_changed)
             time.sleep(2)
-
-    def _watch_user_focus(self):
-        try:
-            for ev in sway_events(["window"]):
-                if ev.get("change") != "focus":
-                    continue
-                focus = seat0_focus()
-                if focus is not None:
-                    GLib.idle_add(self.on_user_focus, focus)
-        except Exception:  # noqa: BLE001
-            return
-
-    def on_user_focus(self, con):
-        settling = time.monotonic() - getattr(self, "passive_since", 0.0) < 1.5
-        previous, self.user_focus = self.user_focus, con
-        if settling or previous is None:
-            return False
-        if con != previous and self.get_visible() and self.passive and not self.approvals:
-            self.hide()
-        return False
 
     def on_control_changed(self):
         if self.controlling:

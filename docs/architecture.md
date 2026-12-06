@@ -117,7 +117,7 @@ Machine-readable manuals that tell an agent the correct, boring way to do things
 
 ### 2.6 The desktop shell
 
-SlateOS ships sway with a shell layer built as ordinary Wayland clients: waybar (with a Slate status module: idle / working / controlling), fuzzel, mako, a settings app (display and HiDPI with confirm-or-revert, sound, network, memories, and the AI page for backend, models, sign-in, verbose and approval defaults), and the Slate prompt: a layer-shell overlay in the top-right corner that shows one exchange at a time, approvals as buttons, and reappears with results without taking the keyboard. Applications are standard GTK, Qt, Electron and Chromium; nothing needs to be modified.
+SlateOS ships sway with a shell layer built as ordinary Wayland clients: waybar (with a Slate status module: idle / working / controlling), fuzzel, a notification service (`slate-notify`: cards and a notification centre), a settings app (display and HiDPI with confirm-or-revert, sound, network, memories, and the AI page for backend, models, sign-in, verbose and approval defaults), and the Slate prompt: a layer-shell overlay in the top-right corner that shows one exchange at a time, approvals as buttons, and reappears with results without taking the keyboard. Applications are standard GTK, Qt, Electron and Chromium; nothing needs to be modified.
 
 The prompt and settings app are Python/GTK4 (quick to iterate on). **Open:** when to rewrite them in Rust, and which agent-aware affordances to add next ("agent is working here" markers on windows, "hand this window to the agent", "ask about this selection").
 
