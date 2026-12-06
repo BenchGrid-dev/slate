@@ -47,7 +47,7 @@ let
     buildInputs = [ pkgs.gtk4 pkgs.libadwaita (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ];
     installPhase = ''
       mkdir -p $out/bin $out/share/applications $out/lib/slate
-      cp ${../desktop/slate_agent.py} $out/lib/slate/slate_agent.py
+      cp ${../desktop/slate_agent.py} ${../desktop/slate_network.py} $out/lib/slate/
       substitute $src $out/bin/slateos-installer \
         --subst-var-by lib $out/lib/slate \
         --subst-var-by install ${installer}/bin/slateos-install \

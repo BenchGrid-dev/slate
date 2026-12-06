@@ -8,10 +8,11 @@ let
   cfg = config.services.slate;
   pkg = cfg.package;
   # What Settings, the welcome and the installer share: the agent's connection (its
-  # form, the provider file) and the tutorial.
+  # form, the provider file) and the tutorial, and joining a network.
   slateAgentLib = pkgs.runCommand "slate-agent-lib" { } ''
     mkdir -p $out
     cp ${../desktop/slate_agent.py} $out/slate_agent.py
+    cp ${../desktop/slate_network.py} $out/slate_network.py
   '';
   # The first minutes: connect the agent when that is still missing, then the tutorial.
   slateWelcome = pkgs.stdenv.mkDerivation {

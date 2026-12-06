@@ -5,12 +5,20 @@
     slateos-installer --welcome  first the choice between trying and installing; the
                                  live session opens it at login
 
-It asks where (a whole disk, which is erased), who (user name, password, computer
-name), how the agent reaches a model (a Claude or ChatGPT subscription, or an API
-key) and how (time zone, applications, disk encryption), then runs slateos-install
-with those answers and follows its progress, with the short tutorial to read
-meanwhile. The password reaches slateos-install as a hash only; the disk passphrase
-and the agent's key go through files only the person and root can read.
+It starts with the internet (Wi-Fi, a cable, a phone's USB tethering: slate_network,
+the same lists Settings shows), because the agent's programs and the everyday
+applications are downloaded. Then it asks where (a whole disk, which is erased), who
+(user name, password, computer name), how the agent reaches a model (a Claude or
+ChatGPT subscription, or an API key) and how (time zone, applications, disk
+encryption), then runs slateos-install with those answers and follows its progress,
+with the short tutorial to read meanwhile. The password reaches slateos-install as a
+hash only; the disk passphrase and the agent's key go through files only the person
+and root can read.
+
+Without the internet the installation is still possible and smaller, and says so before
+it goes on: no agent (its step is left out; the installed system asks at its first
+start) and the minimal applications, which are on the medium. slateos-install checks
+everything it can before it erases the disk, and its refusal is shown as it is.
 
 The agent's step is required, because SlateOS without an agent does not answer:
 Continue waits for a connection. Skip is there for someone who cannot connect now
@@ -42,6 +50,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 LIB = "@lib@"
 sys.path.insert(0, LIB if not LIB.startswith("@") else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "desktop"))
 import slate_agent  # noqa: E402
+import slate_network  # noqa: E402
 
 APP_ID = "dev.benchgrid.slate.Installer"
 # Absolute paths, filled in by the package (sudo may not keep PATH).
@@ -57,6 +66,7 @@ if INHIBIT.startswith("@"):
 # The install's output as it comes, for when the window cannot show it.
 LOG_FILE = "/tmp/slateos-install.log"
 
+FULL_APPS = "Office suite, mail, and the basics. The extra apps are downloaded during the installation."
 GB = 1024**3  # what virtual machine settings and most tools call a GB
 MIN_DISK = 20 * GB
 RESERVED_USERS = {
@@ -71,6 +81,7 @@ CSS = b"""
 
 # What slateos-install prints at each step, and how far along that is.
 STAGES = [
+    ("== checking this computer", 0.01, "Checking this computer"),
     ("== partitioning", 0.03, "Preparing the disk"),
     ("== encrypting", 0.06, "Encrypting the disk"),
     ("== subvolumes", 0.08, "Preparing the disk"),
@@ -175,6 +186,10 @@ class Installer(Adw.ApplicationWindow):
         self.disk_checks = []
         self.copied = 0
         self.expected_paths = 1
+        self.online = None           # whether the internet answers; None until first asked
+        self.offline = False         # the person chose to install without it
+        self.asking = False          # an answer is on its way
+        self.net_timer = None
 
         self.header_title = Adw.WindowTitle(title="Install SlateOS")
         header = Adw.HeaderBar(title_widget=self.header_title)
@@ -184,9 +199,10 @@ class Installer(Adw.ApplicationWindow):
         self.back.connect("clicked", lambda *_: self.go(-1))
         self.next = Gtk.Button(label="Continue", css_classes=["suggested-action"])
         self.next.connect("clicked", lambda *_: self.go(1))
-        # Only on the agent's step, and only while it is not complete.
+        # The way on from a step that is not complete: without the internet (its step),
+        # without an agent (its step). Each says first what that costs.
         self.skip = Gtk.Button(label="Skip…", visible=False)
-        self.skip.connect("clicked", lambda *_: slate_agent.confirm_without_agent(self, lambda: self.show("setup")))
+        self.skip.connect("clicked", self.on_skip)
         bar = Gtk.Box(spacing=8, margin_top=10, margin_bottom=12, margin_start=16, margin_end=16)
         bar.append(self.back)
         bar.append(Gtk.Box(hexpand=True))
@@ -201,7 +217,7 @@ class Installer(Adw.ApplicationWindow):
         self.set_content(self.toast)
 
         self.stack.add_named(self.welcome_page(), "welcome")
-        self.steps = ["disk", "account", "agent", "setup", "review"]
+        self.stack.add_named(self.network_page(), "network")
         self.stack.add_named(self.disk_page(), "disk")
         self.stack.add_named(self.account_page(), "account")
         self.home_files = None
@@ -219,7 +235,15 @@ class Installer(Adw.ApplicationWindow):
         self.stack.add_named(self.failed_page(), "failed")
 
         self.connect("close-request", self.on_close_request)
-        self.show("welcome" if welcome else "disk")
+        self.show("welcome" if welcome else "network")
+        self.ask_online()
+
+    @property
+    def steps(self):
+        # Without the internet there is no agent to connect: its programs are downloaded.
+        if self.offline:
+            return ["network", "disk", "account", "setup", "review"]
+        return ["network", "disk", "account", "agent", "setup", "review"]
 
     # Pages
 
@@ -234,11 +258,120 @@ class Installer(Adw.ApplicationWindow):
         try_btn = Gtk.Button(label="Try SlateOS", css_classes=["pill"])
         try_btn.connect("clicked", lambda *_: self.close())
         install_btn = Gtk.Button(label="Install SlateOS", css_classes=["pill", "suggested-action"])
-        install_btn.connect("clicked", lambda *_: self.show("disk"))
+        install_btn.connect("clicked", lambda *_: self.show("network"))
         box.append(try_btn)
         box.append(install_btn)
         page.set_child(box)
         return page
+
+    def network_page(self):
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(
+            title="Connect to the internet",
+            description="SlateOS downloads its agent's programs and the everyday applications while it installs. "
+            "Join a Wi-Fi network, plug in a network cable, or let a phone share its connection over USB.",
+        )
+        self.net_row = Adw.ActionRow(title="Looking for the internet…")
+        self.net_icon = Gtk.Image(icon_name="network-offline-symbolic")
+        self.net_row.add_prefix(self.net_icon)
+        self.net_spinner = Adw.Spinner()
+        self.net_row.add_suffix(self.net_spinner)
+        group.add(self.net_row)
+        page.add(group)
+        self.net = slate_network.Networks(
+            window=lambda: self,
+            toast=lambda text: self.toast.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=4)),
+            on_change=self.ask_online,
+        )
+        for g in self.net.groups:
+            page.add(g)
+        page.insert_action_group("net", self.net.actions)
+        return page
+
+    # The internet
+
+    def ask_online(self):
+        """Ask whether the internet answers, off the main loop; the answer sets the
+        step's first row and what Continue does."""
+        if self.asking:
+            return
+        self.asking = True
+        self.net_spinner.set_visible(self.online is None)
+        slate_network.in_thread(lambda: (slate_network.online(), slate_network.connections()), self.on_online)
+
+    def on_online(self, result):
+        self.asking = False
+        self.net_spinner.set_visible(False)
+        ok, conns = (False, []) if isinstance(result, Exception) else result
+        self.online = ok
+        through = " and ".join(f"Wi-Fi “{name}”" if kind == "wifi" else f"the network cable ({name})" for kind, name in conns)
+        if ok:
+            self.set_offline(False)
+            self.net_row.set_title("Connected to the internet")
+            self.net_row.set_subtitle(f"Through {through}" if through else "")
+            self.net_icon.set_from_icon_name("object-select-symbolic")
+        elif conns:
+            self.net_row.set_title("Connected, but the internet does not answer")
+            self.net_row.set_subtitle(
+                GLib.markup_escape_text(f"{through[0].upper()}{through[1:]} is connected, and {slate_network.online_host()}, where SlateOS's "
+                                        "software comes from, cannot be reached. Some networks want a sign-in in the browser first."))
+            self.net_icon.set_from_icon_name("dialog-warning-symbolic")
+        else:
+            self.net_row.set_title("Not connected")
+            self.net_row.set_subtitle("Choose a Wi-Fi network below, plug in a network cable, or share a phone's connection over USB.")
+            self.net_icon.set_from_icon_name("network-offline-symbolic")
+        self.update_next()
+
+    def watch_network(self, on):
+        """While the step is on screen: the lists and the answer, every few seconds."""
+        if on and self.net_timer is None:
+            self.net.rescan()
+            self.ask_online()
+            self.net_timer = GLib.timeout_add_seconds(6, lambda: (self.net.refresh(), self.ask_online(), True)[2])
+        elif not on and self.net_timer is not None:
+            GLib.source_remove(self.net_timer)
+            self.net_timer = None
+
+    def set_offline(self, offline):
+        """What installing without the internet leaves: no agent's step, and the
+        applications that are on the medium."""
+        if offline == self.offline:
+            return
+        self.offline = offline
+        self.full_row.set_sensitive(not offline)
+        self.full_row.set_subtitle("Office suite, mail, and the basics. They are downloaded: not without the internet." if offline else FULL_APPS)
+        (self.min_check if offline else self.full_check).set_active(True)
+        # The agent's step came or went: the count in the title follows.
+        name = self.stack.get_visible_child_name()
+        if name in self.steps:
+            self.header_title.set_subtitle(f"Step {self.steps.index(name) + 1} of {len(self.steps)}")
+
+    def confirm_offline(self):
+        dialog = Adw.AlertDialog(
+            heading="Install without the internet?",
+            body="SlateOS can be installed from this medium alone, with less.\n\n"
+                 "It gets no agent: the agent's programs are downloaded, and until SlateOS has one it cannot answer. "
+                 "It offers the download when it first starts.\n\n"
+                 "It gets the minimal applications: browser, files, terminal, text editor and the app store.\n\n"
+                 "Before anything is erased, SlateOS checks that this computer can be installed this way.")
+        dialog.add_response("back", "Go Back")
+        dialog.add_response("offline", "Install Offline")
+        dialog.set_default_response("back")
+        dialog.set_close_response("back")
+
+        def on_response(_d, response):
+            if response == "offline":
+                self.set_offline(True)
+                self.show("disk")
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
+
+    def on_skip(self, *_):
+        if self.stack.get_visible_child_name() == "network":
+            self.confirm_offline()
+        else:
+            slate_agent.confirm_without_agent(self, lambda: self.show("setup"))
 
     def disk_page(self):
         page = Adw.PreferencesPage()
@@ -315,8 +448,8 @@ class Installer(Adw.ApplicationWindow):
         page.add(where)
 
         apps = Adw.PreferencesGroup(title="Applications")
-        self.full_row, self.full_check = radio_row("Everyday apps", "Office suite, mail, and the basics. Downloads the extra apps, so it needs the internet.")
-        self.min_row, self.min_check = radio_row("Minimal", "Browser, files, terminal, text editor and the app store. Installs from this disk; no internet needed.", self.full_check)
+        self.full_row, self.full_check = radio_row("Everyday apps", FULL_APPS)
+        self.min_row, self.min_check = radio_row("Minimal", "Browser, files, terminal, text editor and the app store. All of it is on the installation medium.", self.full_check)
         self.full_check.set_active(True)
         apps.add(self.full_row)
         apps.add(self.min_row)
@@ -390,7 +523,7 @@ class Installer(Adw.ApplicationWindow):
         save = Gtk.Button(label="Save the Log", css_classes=["pill"])
         save.connect("clicked", self.save_log)
         again = Gtk.Button(label="Start Over", css_classes=["pill", "suggested-action"])
-        again.connect("clicked", lambda *_: self.show("disk"))
+        again.connect("clicked", lambda *_: self.show("network"))
         box.append(save)
         box.append(again)
         self.failed.set_child(box)
@@ -400,6 +533,7 @@ class Installer(Adw.ApplicationWindow):
 
     def show(self, name):
         self.stack.set_visible_child_name(name)
+        self.watch_network(name == "network")
         in_steps = name in self.steps
         self.toolbar.set_reveal_bottom_bars(in_steps)
         if in_steps:
@@ -418,7 +552,7 @@ class Installer(Adw.ApplicationWindow):
     def go(self, delta):
         name = self.stack.get_visible_child_name()
         i = self.steps.index(name)
-        if delta > 0 and not self.disk():
+        if delta > 0 and name != "network" and not self.disk():
             self.toast.add_toast(Adw.Toast(title="Choose the disk to install on."))
             self.show("disk")
             return
@@ -461,7 +595,9 @@ class Installer(Adw.ApplicationWindow):
     def update_next(self):
         name = self.stack.get_visible_child_name()
         ok = True
-        if name == "disk":
+        if name == "network":
+            ok = bool(self.online)
+        elif name == "disk":
             ok = self.disk() is not None
         elif name == "account":
             problem = self.account_problem()
@@ -473,7 +609,9 @@ class Installer(Adw.ApplicationWindow):
         elif name == "setup":
             ok = self.setup_problem() is None
         self.next.set_sensitive(ok)
-        self.skip.set_visible(name == "agent" and not ok)
+        self.skip.set_label("Install Offline…" if name == "network" else "Skip…")
+        # Not before the first answer: for a moment nobody knows whether it is needed.
+        self.skip.set_visible((name == "agent" and not ok) or (name == "network" and self.online is False))
 
     def zone(self):
         return self.zones[self.zone_row.get_selected()]
@@ -488,10 +626,12 @@ class Installer(Adw.ApplicationWindow):
             ("Disk (erased)", self.disk() or ""),
             ("User", self.user_row.get_text().strip()),
             ("Computer name", self.host_row.get_text().strip()),
-            ("Agent", self.agent.summary() if self.agent.complete
+            ("Internet", "None: installed from this medium alone" if self.offline else "Connected"),
+            ("Agent", "None yet: its programs are downloaded. SlateOS offers that when it first starts with the internet; until then it cannot answer."
+             if self.offline else self.agent.summary() if self.agent.complete
              else "Not connected. SlateOS cannot answer until you connect an agent, in the welcome at the first start or in Settings, AI."),
             ("Time zone", self.zone()),
-            ("Applications", "Everyday apps (needs the internet)" if self.apps() == "full" else "Minimal"),
+            ("Applications", "Everyday apps (downloaded during the installation)" if self.apps() == "full" else "Minimal"),
             ("Disk encryption", "On" if self.encrypt_row.get_active() else "Off"),
         ]
         self.review_rows = []
@@ -501,6 +641,26 @@ class Installer(Adw.ApplicationWindow):
             self.review_rows.append(row)
 
     def confirm(self):
+        """The last question before the erase. The answers were given with the internet
+        there (unless the person chose to go without): it is asked once more, because a
+        network that went away since would stop the installation."""
+        if self.offline:
+            self.ask_erase()
+            return
+        self.next.set_sensitive(False)
+
+        def done(ok):
+            self.next.set_sensitive(True)
+            if ok is True:
+                self.ask_erase()
+                return
+            self.online = False
+            self.toast.add_toast(Adw.Toast(title="The internet no longer answers. Connect again, or install offline."))
+            self.show("network")
+
+        slate_network.in_thread(slate_network.online, done)
+
+    def ask_erase(self):
         dialog = Adw.AlertDialog(
             heading=f"Erase {self.disk()}?",
             body="Everything on it is deleted and SlateOS is installed in its place. This cannot be undone.",
@@ -527,7 +687,7 @@ class Installer(Adw.ApplicationWindow):
         # As root, systemd-inhibit keeps the computer from sleeping, also when a laptop's
         # lid closes, until the install is over.
         default = (
-            "sudo -n --preserve-env=SLATEOS_SRC,SLATEOS_TEMPLATE "
+            "sudo -n --preserve-env=SLATEOS_SRC,SLATEOS_TEMPLATE,SLATEOS_ONLINE_CHECK "
             f"{shlex.quote(INHIBIT)} --what=sleep:handle-lid-switch --who=SlateOS --why='SlateOS is being installed' "
             f"{shlex.quote(INSTALL)}"
         )
@@ -545,7 +705,7 @@ class Installer(Adw.ApplicationWindow):
         # The agent's connection, as files for the new home directory: the key, or the
         # program's sign-in from this session. Nothing for a step that was skipped: the
         # welcome asks at the first start.
-        self.connected = self.agent.complete
+        self.connected = self.agent.complete and not self.offline
         self.programs = None
         if self.connected:
             self.home_files = tempfile.mkdtemp(prefix="slateos-home-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
@@ -561,6 +721,9 @@ class Installer(Adw.ApplicationWindow):
         self.bar.set_fraction(0.0)
         self.stage.set_text("Starting")
         self.running = True
+        self.exit_ok = None          # how slateos-install ended, once it has
+        self.read_all = False        # its output was read to the end
+        self.attempt = getattr(self, "attempt", 0) + 1
         self.show("progress")
         # The screen stays on while this window shows the progress: an install outlasts
         # the idle timeout, and the person comes back to see how far it got.
@@ -591,6 +754,8 @@ class Installer(Adw.ApplicationWindow):
         except GLib.Error:
             line = None
         if line is None:
+            self.read_all = True
+            self.conclude()
             return
         self.add_log(line)
         low = line.lower()
@@ -630,9 +795,26 @@ class Installer(Adw.ApplicationWindow):
             proc.wait_finish(result)
         except GLib.Error:
             pass
-        ok = proc.get_if_exited() and proc.get_exit_status() == 0
+        self.exit_ok = bool(proc.get_if_exited() and proc.get_exit_status() == 0)
+        # Its last lines may still be on their way, and they say why it stopped. Not
+        # for ever: something it started could hold the pipe open.
+        attempt = self.attempt
+
+        def waited():
+            if attempt == self.attempt:  # not a later installation's output
+                self.read_all = True
+                self.conclude()
+            return False
+
+        GLib.timeout_add_seconds(3, waited)
+        self.conclude()
+
+    def conclude(self):
+        """The installation is over once the process ended and its output was read."""
+        if self.exit_ok is None or not self.read_all or not self.running:
+            return
         last = next((ln for ln in reversed(self.log_lines) if ln.strip()), "")
-        self.finish(ok, last)
+        self.finish(self.exit_ok, last)
 
     def finish(self, ok, last):
         self.running = False
@@ -656,7 +838,12 @@ class Installer(Adw.ApplicationWindow):
             self.done.set_description(self.done_text())
             self.show("done")
         else:
-            self.failed.set_description(f"The last message was:\n{last}" if last else "")
+            # slateos-install's refusals (its checks before the erase) speak for themselves.
+            refused = last.startswith("Not installed, and nothing on")
+            self.failed.set_title("SlateOS was not installed" if refused else "The installation did not finish")
+            # The title says the first half ("Not installed, and nothing on DISK was changed: …").
+            text = "N" + last[len("Not installed, and n"):] if refused else f"The last message was:\n{last}" if last else ""
+            self.failed.set_description(GLib.markup_escape_text(text))
             self.show("failed")
 
     def done_text(self):
