@@ -88,7 +88,7 @@ Slate launches the official **Claude Code** or **Codex** CLI and integrates thro
 
 ### A shell for both intent and commands
 
-`slash` accepts natural-language tasks, built-in commands, and ordinary shell commands in the same interface. Your bash or zsh remains available, and output from manual commands becomes context for the next agent turn. The desktop prompt uses the same runtime through `slash --serve`.
+`slash` accepts natural-language tasks, built-in commands, and ordinary shell commands in the same interface. Your bash or zsh remains available, and output from manual commands becomes context for the next agent turn. The desktop prompt uses the same runtime through `slash --serve`; a line that starts with `!` there opens a terminal that runs the command.
 
 ### Controls that live alongside execution
 

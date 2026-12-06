@@ -428,7 +428,8 @@ impl App {
         render::flush();
     }
 
-    pub fn run(&mut self) -> Result<i32> {
+    /// The interactive shell. `first` is a line to start with, as if it had been typed.
+    pub fn run(&mut self, first: Option<String>) -> Result<i32> {
         self.set_title("· ready");
         let guarded = self.backend.guarded();
         let slated_note = match self.daemon.as_mut() {
@@ -489,6 +490,18 @@ impl App {
         let hist = history_path();
         if let Some(h) = &hist {
             let _ = rl.load_history(h);
+        }
+        if let Some(line) = first.filter(|l| !l.trim().is_empty()) {
+            // Shown at the prompt and kept in the history, like a line that was typed.
+            println!("{}{}", self.prompt(), line);
+            let _ = rl.add_history_entry(line.as_str());
+            let code = self.handle(&line);
+            if let Some(h) = &hist {
+                let _ = rl.save_history(h);
+            }
+            if let Some(code) = code {
+                return Ok(code);
+            }
         }
 
         loop {

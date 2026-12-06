@@ -27,6 +27,8 @@ The target/ directory is 4.1G; everything else is under 50M.
 ~/proj ❯ //compact          # send a literal "/compact" to the agent
 ```
 
+`slash --run LINE` starts with LINE as if it had been typed and then goes on as always. The desktop's Slate prompt opens a terminal this way (`foot slash --run '!COMMAND'`) for a line that starts with `!`: the command's output stands in a window where the work can go on, and that terminal's agent knows what was run.
+
 ## Config
 
 `~/.config/slate/slash.toml`, all keys optional:

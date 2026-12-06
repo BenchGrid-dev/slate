@@ -27,12 +27,12 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 class Slash:
-    def __init__(self, cwd, env):
+    def __init__(self, cwd, env, args=()):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.environ.update(env)
             os.chdir(cwd)
-            os.execvp(BIN, [BIN])
+            os.execvp(BIN, [BIN, *args])
         self.out = b""
         self.answers = 0
         self.answer = b"y"      # what an approval prompt is answered with
@@ -100,6 +100,15 @@ def main():
 
     r = s.send("!echo FIRST-MARKER-7731")
     check("! runs a shell command and shows output", "FIRST-MARKER-7731" in r)
+
+    # A first line given at the start: the desktop prompt opens a terminal this way for
+    # a line that starts with "!".
+    first = Slash(work, env, ["--run", "!echo RUN-$((5000 + 120))-MARKER"])
+    shown = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", first.out.decode(errors="replace"))
+    check("--run takes a first line as if it had been typed", "!echo RUN-" in shown and "RUN-5120-MARKER" in shown, shown[-200:])
+    r = first.send("!echo after=$((2 + 3))")
+    check("… and the shell goes on after it", "after=5" in r, r[-120:])
+    first.close()
     r = s.send("!export SLATE_E2E_VAR=alpha")
     r = s.send("!echo var=$SLATE_E2E_VAR")
     check("exported env persists across ! lines", "var=alpha" in r)

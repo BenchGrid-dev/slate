@@ -798,7 +798,8 @@ TOUR = [
      "Before the agent changes your files, SlateOS takes a snapshot. If a task went wrong, undo it as one step.",
      ["/undo"], "It shows what would come back and asks before it changes anything."),
     ("utilities-terminal-symbolic", "The terminal speaks both",
-     "The terminal's shell is slash. Plain language goes to the agent; a line that starts with ! runs as a command; / is for slash itself.",
+     "The terminal's shell is slash. Plain language goes to the agent; a line that starts with ! runs as a command; / is for slash itself. "
+     "In the Super+S prompt, a line that starts with ! opens a terminal that runs it.",
      ["!ls", "/help"], "“which of these files changed this week?”"),
     ("preferences-system-symbolic", "The rest is where you expect",
      "Super+Space opens apps. Settings has Wi-Fi, Bluetooth, displays, input methods and the agent's connection. The store on the dock installs apps from Flathub.",

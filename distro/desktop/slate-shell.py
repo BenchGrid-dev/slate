@@ -12,6 +12,10 @@ close it (the button in its corner, Esc, or the panel's Slate button): it is wha
 you asked for, and it used to leave after eighteen seconds or when you clicked into
 another window.
 
+A line that starts with "!" is a command, not a request: it runs in a terminal
+window of its own (slash, as in every terminal, with the command as its first
+line), where its output can be read and the work go on.
+
 While the prompt is on the screen it says how far down it reaches
 ($XDG_RUNTIME_DIR/slate-shell.json), and the notifications (slate-notify) stand
 below it instead of over it.
@@ -237,6 +241,8 @@ class ShellWindow(Gtk.ApplicationWindow):
         self.glyph = Gtk.Label(label="◆", css_classes=["glyph"])
         self.entry = Gtk.Entry(hexpand=True, placeholder_text="Ask Slate", css_classes=["ask"])
         self.entry.connect("activate", self.on_send)
+        self.entry.connect("changed", lambda *_: self.show_hint())
+        self.hint_text = ""
         self.hint = Gtk.Label(label="", ellipsize=Pango.EllipsizeMode.END, max_width_chars=22, css_classes=["hint"])
         for w in (self.glyph, self.entry, self.hint):
             pill.append(w)
@@ -438,7 +444,7 @@ class ShellWindow(Gtk.ApplicationWindow):
             self.tick_timer = None
             return False
         if not self.controlling:
-            self.hint.set_text(f"working · {int(time.monotonic() - self.started)}s")
+            self.set_hint(f"working · {int(time.monotonic() - self.started)}s")
         return True
 
     def show_thought(self, delta):
@@ -457,7 +463,16 @@ class ShellWindow(Gtk.ApplicationWindow):
             self.hint.add_css_class(state)
         if hint is None:
             hint = "auto" if self.auto else ""
-        self.hint.set_text(hint)
+        self.set_hint(hint)
+
+    def set_hint(self, text):
+        self.hint_text = text
+        self.show_hint()
+
+    def show_hint(self):
+        """The small words beside the entry: what Slate is doing, or, while a command
+        is being typed, where it will run."""
+        self.hint.set_text("runs in a terminal" if self.entry.get_text().lstrip().startswith("!") else self.hint_text)
 
     # ---- events from slash
     def on_event(self, ev):
@@ -579,7 +594,7 @@ class ShellWindow(Gtk.ApplicationWindow):
         self.queue.append((row, text))
         self.queue_box.append(row)
         self.queue_box.set_visible(True)
-        self.hint.set_text(f"working · {len(self.queue)} queued")
+        self.set_hint(f"working · {len(self.queue)} queued")
 
     def queue_remove(self, row):
         self.queue = [(r, t) for (r, t) in self.queue if r is not row]
@@ -636,10 +651,33 @@ class ShellWindow(Gtk.ApplicationWindow):
         if not text:
             return
         self.entry.set_text("")
+        if text.startswith("!"):
+            # A command: it does not wait for the agent, and is not the agent's to run.
+            if text[1:].strip():
+                self.run_in_terminal(text[1:].strip())
+            return
         if self.busy:
             self.enqueue(text)
             return
         self.send_prompt(text)
+
+    def run_in_terminal(self, command):
+        """A command, in a terminal window of its own: the terminal's shell is slash and
+        the command its first line, so what it printed is there to read, the next line
+        can be another command or a request, and the agent of that terminal knows what
+        was run."""
+        try:
+            subprocess.Popen(["foot", "slash", "--run", "!" + command], cwd=os.path.expanduser("~"), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            self.card.set_visible(True)
+            self.show_reply(f"The terminal did not start: {e}", error=True)
+            return
+        # The keyboard is the terminal's now. What Slate is doing or has answered stays.
+        if self.busy or self.approvals or self.reply.get_visible():
+            self.go_passive()
+        else:
+            self.hide()
 
     def on_key(self, _ctrl, keyval, _code, _state):
         if keyval == Gdk.KEY_Escape:
