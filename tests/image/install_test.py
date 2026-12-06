@@ -352,6 +352,17 @@ def install(args):
             if "updateMicrocode" not in out or "qemu-guest" in out or "everyone-else=none" in out:
                 raise Failure(f"the hardware scan does not take this machine for a PC (or everything does):\n{out}")
             log("install: the hardware scan takes this machine for a PC (" + ("Intel" if "intel" in out else "AMD") + " microcode)")
+        if args.live_agent:
+            # What a sign-in in the installer does: Claude Code comes into the live
+            # session. Then the network goes away, and the installation has to take the
+            # program from the live session, not from Anthropic a second time.
+            started = time.monotonic()
+            status, out = vm.run("slateos-live-agents claude-code > /tmp/live-agents.log 2>&1; echo LIVE-EXIT:$?; tail -n 5 /tmp/live-agents.log; "
+                                 "claude --version; nmcli networking off; sleep 3; "
+                                 "curl -fsS -o /dev/null --max-time 8 https://cache.nixos.org/nix-cache-info && echo STILL-ONLINE; true", 1800)
+            if "LIVE-EXIT:0" not in out or "(Claude Code)" not in out or "STILL-ONLINE" in out:
+                raise Failure(f"the live session did not get Claude Code, or the network did not go away:\n{out[-2000:]}")
+            log(f"install: the live session downloaded Claude Code in {int(time.monotonic() - started)} s; the network is off")
         # The agent's connection, the way the graphical installer hands it over: files
         # for the new home directory, the key readable by its owner alone.
         vm.run("mkdir -p /tmp/agent-home/.config/slate && chmod -R 700 /tmp/agent-home && "
