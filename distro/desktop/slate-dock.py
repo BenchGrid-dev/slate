@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """slate-dock: the SlateOS dock.
 
-Pinned applications and the open ones in one row. A dot under an application means it
-has a window on your screen (minimized ones count); a small diamond means Slate has one
-of its windows on its own (background) screen, and clicking the icon brings that window
-over instead of sending your focus to a screen you cannot see.
+Pinned applications and the open ones in one row, then the minimized windows, each as
+a small picture of itself, and the trash. A dot under an application means it has a
+window on your screen (minimized ones count); a small diamond means Slate has one of
+its windows on its own (background) screen, and clicking the icon brings that window
+over instead of sending your focus to a screen you cannot see. Resting the pointer on
+an icon shows its name.
 
 Left click starts or switches to an application (or brings back its minimized window
 when it has no other), middle click opens a new window,
-right click offers keep in / remove from the dock, a new window, and close. Pins
+right click offers keep in / remove from the dock, a new window, and close. A click
+on a minimized window's picture brings that window back. An application that was
+just started bounces until its window is there. Pins
 live in ~/.config/slate/dock.json (defaults: /etc/slate/dock.json); the look follows
 slate-theme (~/.config/slate/theme.json) live.
+
+The row is rebuilt only when what it holds changes (an application or a minimized
+window more or less); otherwise the icons stay and take their new state. The dock is
+as wide as its row: a GTK window does not give width back by itself, so it is told to.
 """
 import json
 import os
@@ -33,6 +41,10 @@ SYSTEM_CONFIG = "/etc/slate/dock.json"
 THEME = os.path.join(HOME, ".config/slate/theme.json")
 ICONS = os.environ.get("SLATE_DOCK_ICONS", os.path.join(os.path.dirname(os.path.realpath(__file__)), "../share/slate-dock"))
 ICON_SIZE = 48
+# Pictures of minimized windows (slate-desktop can still capture one that is minimized).
+THUMBS = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "slate-dock")
+# How long a started application may bounce without a window appearing.
+LAUNCH_SECONDS = 12
 DEFAULT_PINNED = ["slate:launcher", "thunar.desktop", "firefox.desktop", "foot.desktop", "thunderbird.desktop",
                   "writer.desktop", "org.xfce.mousepad.desktop", "slate-settings.desktop", "slate:slate"]
 IGNORE_APP_IDS = {"at.yrlf.wl_mirror", "slate-shell", "dev.benchgrid.slate.Shell"}
@@ -48,7 +60,16 @@ window.slate-dock { background: transparent; }
 .sep { min-width: 1px; margin: 10px 5px 12px 5px; }
 @keyframes breathe { 0% { opacity: 1; } 50% { opacity: 0.45; } 100% { opacity: 1; } }
 .item.working image { animation: breathe 1.4s ease-in-out infinite; }
+/* Just started: the icon bounces until the application's window is there. */
+@keyframes bounce { 0% { transform: translateY(0); } 35% { transform: translateY(-11px); }
+                    60% { transform: translateY(0); } 78% { transform: translateY(-4px); } 100% { transform: translateY(0); } }
+.item.launching image { animation: bounce 0.9s ease-out infinite; }
+/* A minimized window: its picture, rounded, with the application's icon in the corner. */
+.thumb picture { border-radius: 6px; }
+.thumb .corner { margin: 0 -3px -2px 0; }
 popover contents { border-radius: 12px; }
+/* The name over an icon: a small plate, not a menu. */
+popover.name contents { border-radius: 9px; padding: 3px 10px; font-size: 12.5px; font-weight: 600; }
 """
 CSS_DARK = """
 .pill { background: rgba(32, 32, 38, 0.42); border: 1px solid rgba(255, 255, 255, 0.13);
@@ -58,6 +79,8 @@ CSS_DARK = """
 .dot { background: rgba(255, 255, 255, 0.78); }
 .badge { color: #8fa7f0; }
 .sep { background: rgba(255, 255, 255, 0.16); }
+.thumb picture { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16); }
+popover.name contents { background: rgba(30, 30, 36, 0.94); color: rgba(255, 255, 255, 0.94); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10); }
 """
 CSS_LIGHT = """
 .pill { background: rgba(255, 255, 255, 0.46); border: 1px solid rgba(0, 0, 0, 0.08);
@@ -69,6 +92,8 @@ CSS_LIGHT = """
 .dot { background: rgba(0, 0, 0, 0.62); }
 .badge { color: #3b6de8; }
 .sep { background: rgba(0, 0, 0, 0.14); }
+.thumb picture { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.14); }
+popover.name contents { background: rgba(250, 250, 252, 0.97); color: rgba(0, 0, 0, 0.86); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08); }
 """
 
 
@@ -219,7 +244,45 @@ def command_line(info):
 
 
 # ---------------------------------------------------------------- the dock
-class Item:
+class Named:
+    """What every icon does with its name: a small plate over it while the pointer rests
+    there. (A GTK tooltip does not do: it waits half a second, and every refresh of the
+    row started that wait again.)"""
+
+    plate = None
+    launching = 0
+
+    def watch_pointer(self):
+        motion = Gtk.EventControllerMotion()
+        motion.connect("enter", lambda *_: self.show_name())
+        motion.connect("leave", lambda *_: self.hide_name())
+        self.widget.add_controller(motion)
+
+    def show_name(self):
+        if self.plate is None:
+            self.plate = Gtk.Popover(has_arrow=False, position=Gtk.PositionType.TOP, autohide=False, can_focus=False,
+                                     can_target=False, css_classes=["name"])
+            self.plate.set_child(Gtk.Label())
+            self.plate.set_offset(0, -4)
+            self.plate.set_parent(self.widget)
+        self.plate.get_child().set_label(self.tip)
+        self.plate.popup()
+
+    def hide_name(self):
+        if self.plate is not None:
+            self.plate.popdown()
+
+    def discard(self):
+        """Before the widget goes: a popover must not outlive what it hangs on."""
+        if self.plate is not None:
+            self.plate.unparent()
+            self.plate = None
+        if self.launching:
+            GLib.source_remove(self.launching)
+            self.launching = 0
+
+
+class Item(Named):
     """One icon in the dock: a pinned entry, a running app, or one of Slate's own."""
 
     def __init__(self, dock, key, name, icon, pinned):
@@ -240,10 +303,30 @@ class Item:
         self.widget.append(overlay)
         self.dot = Gtk.Box(css_classes=["dot", "off"], halign=Gtk.Align.CENTER)
         self.widget.append(self.dot)
-        self.widget.set_tooltip_text(name)
+        self.tip = name
         click = Gtk.GestureClick(button=0)
         click.connect("released", self.on_click)
         self.widget.add_controller(click)
+        self.watch_pointer()
+
+    def bounce(self):
+        """The application was started and has no window yet."""
+        if self.launching:
+            return
+        self.widget.add_css_class("launching")
+
+        def give_up():
+            self.launching = 0
+            self.widget.remove_css_class("launching")
+            return False
+
+        self.launching = GLib.timeout_add_seconds(LAUNCH_SECONDS, give_up)
+
+    def settle(self):
+        if self.launching:
+            GLib.source_remove(self.launching)
+            self.launching = 0
+        self.widget.remove_css_class("launching")
 
     def set_windows(self, wins):
         self.windows = wins
@@ -259,7 +342,9 @@ class Item:
             tip += " · on Slate's screen, click to bring it here"
         elif away:
             tip += f" · {len(away)} on Slate's screen"
-        self.widget.set_tooltip_text(tip)
+        self.tip = tip
+        if wins:
+            self.settle()
 
     # actions
     def launch(self):
@@ -273,6 +358,8 @@ class Item:
             info = self.dock.apps.by_id.get(self.key)
             if info:
                 run_in_session(command_line(info))
+                if not self.windows:
+                    self.bounce()
 
     def activate(self):
         here = [w for w in self.windows if not w.background and not w.minimized]
@@ -301,6 +388,7 @@ class Item:
             self.menu()
 
     def menu(self):
+        self.hide_name()
         pop = Gtk.Popover(has_arrow=False, position=Gtk.PositionType.TOP)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         def add(label, cb):
@@ -329,6 +417,50 @@ class Item:
         pop.popup()
 
 
+class Thumb(Named):
+    """A minimized window in the dock: a picture of it, the application's icon in the
+    corner, its title on hover. A click brings the window back."""
+
+    def __init__(self, dock, window, icon):
+        self.dock, self.window, self.key = dock, window, f"window:{window.con}"
+        self.tip = window.title or window.app_id
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["item", "thumb"])
+        overlay = Gtk.Overlay(margin_top=4)
+        self.picture = Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.COVER)
+        self.picture.set_size_request(int(ICON_SIZE * 1.3), ICON_SIZE)
+        overlay.set_child(self.picture)
+        corner = Gtk.Image(pixel_size=20, halign=Gtk.Align.END, valign=Gtk.Align.END, css_classes=["corner"])
+        if isinstance(icon, Gio.Icon):
+            corner.set_from_gicon(icon)
+        else:
+            corner.set_from_icon_name(icon or "application-x-executable")
+        overlay.add_overlay(corner)
+        self.widget.append(overlay)
+        self.widget.append(Gtk.Box(css_classes=["dot", "off"], halign=Gtk.Align.CENTER))
+        click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        click.connect("released", lambda *_: swaymsg(f"[con_id={self.window.con}] focus"))
+        self.widget.add_controller(click)
+        self.watch_pointer()
+        self.load()
+
+    def load(self):
+        """The picture slate-desktop took of the window, or one taken now (a minimized
+        window can still be captured)."""
+        path = os.path.join(THUMBS, f"{self.window.con}.png")
+
+        def shoot():
+            os.makedirs(THUMBS, exist_ok=True)
+            if not os.path.exists(path) and self.window.ident:
+                subprocess.run(["slate-desktop", "shot", self.window.ident, path], capture_output=True, timeout=10)
+            return path if os.path.exists(path) else None
+
+        def show(result):
+            if isinstance(result, str):
+                self.picture.set_filename(result)
+            return False
+
+        threading.Thread(target=lambda: GLib.idle_add(show, shoot()), daemon=True).start()
+
 class DockWindow(Gtk.ApplicationWindow):
     def __init__(self, app, monitor):
         super().__init__(application=app, title="Dock")
@@ -343,6 +475,14 @@ class DockWindow(Gtk.ApplicationWindow):
         LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.NONE)
         self.pill = Gtk.Box(css_classes=["pill"], spacing=2)
         self.set_child(self.pill)
+        self.items = []   # what the row holds, in order: Item, Thumb, or None for a separator
+        self.layout = None
+
+    def fit(self):
+        """As wide as the row. A window keeps the width it had when its content gets
+        narrower, and the row then stood at the left of a pill that was too long: the
+        gap right of the trash after an application was closed."""
+        self.set_default_size(1, 1)
 
 
 class Dock(Gtk.Application):
@@ -354,6 +494,7 @@ class Dock(Gtk.Application):
         self.css = Gtk.CssProvider()
         self.theme_css = Gtk.CssProvider()
         self.agent_working = False
+        self.opened = []
 
     def do_activate(self):
         if self.apps is not None:
@@ -476,34 +617,73 @@ class Dock(Gtk.Application):
             did = self.apps.entry_for(w.app_id) or f"app:{w.app_id}"
             by_entry.setdefault(did, []).append(w)
         keys = [k for k in self.pins if k.startswith("slate:") or k in self.apps.by_id]
-        running = [k for k in by_entry if k not in keys]
+        # The other open applications, in the order they were opened: sway lists
+        # windows by where they are, and a minimized one would jump to the front.
+        self.opened = [k for k in self.opened if k in by_entry and k not in keys]
+        self.opened += [k for k in by_entry if k not in keys and k not in self.opened]
+        running = self.opened
+        minimized = sorted((w for w in wins if w.minimized), key=lambda w: w.con)
+        # Pictures of windows that are no longer minimized (or no longer there) go.
+        keep = {f"{w.con}.png" for w in minimized}
+        try:
+            for name in os.listdir(THUMBS):
+                if name not in keep:
+                    os.remove(os.path.join(THUMBS, name))
+        except OSError:
+            pass
+        # What the row is to hold: the pins, the other open applications, the minimized
+        # windows, the trash; None stands for a separator.
+        layout = list(keys)
+        if running:
+            layout += [None] + running
+        layout += [None] + [f"window:{w.con}" for w in minimized] + ["slate:trash"]
+        trash_icon = "user-trash-full" if self.trash_full() else "user-trash"
         for dock in self.windows_by_monitor.values():
-            child = dock.pill.get_first_child()
-            while child:
-                nxt = child.get_next_sibling()
-                dock.pill.remove(child)
-                child = nxt
-            for k in keys:
-                item = self.make_item(k, True)
-                if item:
-                    item.set_windows(by_entry.get(k, []))
-                    if k == "slate:slate" and self.agent_working:
-                        item.widget.add_css_class("working")
-                    dock.pill.append(item.widget)
-            if running:
-                dock.pill.append(Gtk.Box(css_classes=["sep"]))
-                for k in running:
-                    item = self.make_item(k, False)
-                    if item is None:
-                        app_id = k[4:]
-                        item = Item(self, k, by_entry[k][0].title or app_id, app_id, False)
-                    item.set_windows(by_entry[k])
-                    dock.pill.append(item.widget)
-            dock.pill.append(Gtk.Box(css_classes=["sep"]))
-            trash = self.make_item("slate:trash", False)
-            trash.widget.add_css_class("trash")
-            dock.pill.append(trash.widget)
+            if dock.layout != (layout, trash_icon):
+                self.rebuild(dock, layout, by_entry, {f"window:{w.con}": w for w in minimized})
+                dock.layout = (layout, trash_icon)
+            for item in dock.items:
+                if isinstance(item, Item):
+                    item.set_windows(by_entry.get(item.key, []))
+                    if item.key == "slate:slate":
+                        (item.widget.add_css_class if self.agent_working else item.widget.remove_css_class)("working")
         return False
+
+    def rebuild(self, dock, layout, by_entry, minimized):
+        """The row anew: what bounced keeps bouncing, the rest starts from its state."""
+        bouncing = {item.key for item in dock.items if isinstance(item, Item) and item.launching}
+        for item in dock.items:
+            if item is not None:
+                item.discard()
+        child = dock.pill.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            dock.pill.remove(child)
+            child = nxt
+        dock.items = []
+        for k in layout:
+            if k is None:
+                dock.pill.append(Gtk.Box(css_classes=["sep"]))
+                dock.items.append(None)
+                continue
+            if k.startswith("window:"):
+                w = minimized[k]
+                info = self.apps.by_id.get(self.apps.entry_for(w.app_id) or "")
+                item = Thumb(self, w, info.get_icon() if info else w.app_id)
+            else:
+                item = self.make_item(k, k in self.pins)
+                if item is None and k in by_entry:
+                    app_id = k[4:]
+                    item = Item(self, k, by_entry[k][0].title or app_id, app_id, False)
+                if item is None:
+                    continue
+                if k == "slate:trash":
+                    item.widget.add_css_class("trash")
+                if k in bouncing and not by_entry.get(k):
+                    item.bounce()
+            dock.pill.append(item.widget)
+            dock.items.append(item)
+        dock.fit()
 
 
 def main():
