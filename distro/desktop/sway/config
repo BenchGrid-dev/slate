@@ -53,6 +53,25 @@ focus_follows_mouse no
 mouse_warping none
 floating_modifier $mod normal
 
+# Touchpads: a tap is a click (two fingers: the right button, as is a press with two
+# fingers), what you scroll follows your fingers, and the pad is quiet while you type.
+# Mice keep the wheel's usual direction. Settings, Mouse & Touchpad writes the person's
+# choices to ~/.config/slate/sway.d/input.conf, which is read after this.
+input type:touchpad {
+    tap enabled
+    tap_button_map lrm
+    drag enabled
+    click_method clickfinger
+    scroll_method two_finger
+    natural_scroll enabled
+    dwt enabled
+}
+# Three fingers: sideways between the workspaces of this screen (the view of the
+# agent's screen lies left of 1), up for the applications.
+bindgesture swipe:3:right workspace prev_on_output
+bindgesture swipe:3:left workspace next_on_output
+bindgesture swipe:3:up exec $menu
+
 bindsym $mod+Return exec $term
 bindsym $mod+space exec $menu
 bindsym $mod+w exec $browser

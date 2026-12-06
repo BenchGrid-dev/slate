@@ -31,6 +31,7 @@ import slate_network  # noqa: E402
 
 SWAYD = os.path.expanduser("~/.config/slate/sway.d")
 OUTPUT_CONF = os.path.join(SWAYD, "output.conf")
+INPUT_CONF = os.path.join(SWAYD, "input.conf")
 SCALES = ["1", "1.25", "1.5", "1.75", "2"]
 
 
@@ -1565,6 +1566,116 @@ class KeyboardPage(Page):
             run(["systemctl", "--user", "restart", "slate-input-method.service"])
 
 
+# ---- Mouse & Touchpad -------------------------------------------------------------
+
+class PointerPage(Page):
+    """How the touchpad and the mouse behave: tapping, the direction of scrolling, the
+    pointer's speed. sway applies a choice at once to every device of the kind, and
+    ~/.config/slate/sway.d/input.conf keeps it for the next login (the system's
+    defaults are in the sway profile: taps click and scrolling follows the fingers on a
+    touchpad, a mouse wheel scrolls the usual way)."""
+
+    DEFAULTS = {
+        "touchpad": {"tap": "enabled", "natural_scroll": "enabled", "pointer_accel": "0", "dwt": "enabled"},
+        "pointer": {"natural_scroll": "disabled", "pointer_accel": "0", "accel_profile": "adaptive"},
+    }
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.values = self.load()
+        self.loading = True
+
+        self.pad = Adw.PreferencesGroup(title="Touchpad")
+        self.page.add(self.pad)
+        self.no_pad = Adw.ActionRow(title="No touchpad found", subtitle="What you choose here applies when one is connected")
+        self.pad.add(self.no_pad)
+        self.pad.add(self.switch("touchpad", "tap", "Tap to Click", "A tap with one finger clicks; with two fingers it is the right button"))
+        self.pad.add(self.switch("touchpad", "natural_scroll", "Natural Scrolling", "What is on the screen moves with your fingers"))
+        self.pad.add(self.switch("touchpad", "dwt", "Ignore While Typing", "The touchpad does nothing for a moment after a key"))
+        self.pad.add(self.speed("touchpad"))
+
+        mouse = Adw.PreferencesGroup(title="Mouse")
+        self.page.add(mouse)
+        mouse.add(self.switch("pointer", "natural_scroll", "Natural Scrolling", "Turning the wheel away from you moves what is on the screen up"))
+        mouse.add(self.speed("pointer"))
+        accel = Adw.SwitchRow(title="Acceleration", subtitle="A quick movement carries the pointer further than a slow one of the same length")
+        accel.set_active(self.values["pointer"]["accel_profile"] != "flat")
+        accel.connect("notify::active", lambda r, *_: self.set("pointer", "accel_profile", "adaptive" if r.get_active() else "flat"))
+        mouse.add(accel)
+
+        gestures = Adw.PreferencesGroup(title="Gestures", description="With three fingers on the touchpad.")
+        self.page.add(gestures)
+        gestures.add(Adw.ActionRow(title="Swipe left or right", subtitle="The next or the previous workspace; the view of the agent's screen is the leftmost"))
+        gestures.add(Adw.ActionRow(title="Swipe up", subtitle="The applications"))
+        self.loading = False
+        self.every(5, self.refresh)
+
+    def load(self):
+        """The person's choices over the defaults, read back from the file this page writes."""
+        values = {kind: dict(d) for kind, d in self.DEFAULTS.items()}
+        kind = None
+        try:
+            with open(INPUT_CONF) as f:
+                for line in f:
+                    words = line.split()
+                    if len(words) >= 2 and words[0] == "input" and words[1].startswith("type:"):
+                        kind = words[1][5:]
+                    elif words and words[0] == "}":
+                        kind = None
+                    elif kind in values and len(words) == 2 and words[0] in values[kind]:
+                        values[kind][words[0]] = words[1]
+        except OSError:
+            pass
+        return values
+
+    def switch(self, kind, key, title, subtitle):
+        row = Adw.SwitchRow(title=title, subtitle=subtitle)
+        row.set_active(self.values[kind][key] == "enabled")
+        row.connect("notify::active", lambda r, *_: self.set(kind, key, "enabled" if r.get_active() else "disabled"))
+        return row
+
+    def speed(self, kind):
+        row = Adw.ActionRow(title="Pointer Speed")
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -1.0, 1.0, 0.05)
+        scale.set_draw_value(False)
+        scale.set_size_request(240, -1)
+        scale.set_valign(Gtk.Align.CENTER)
+        scale.add_mark(0.0, Gtk.PositionType.BOTTOM, None)
+        try:
+            scale.set_value(float(self.values[kind]["pointer_accel"]))
+        except ValueError:
+            scale.set_value(0.0)
+        scale.connect("value-changed", lambda sc: self.set(kind, "pointer_accel", f"{sc.get_value():.2f}".rstrip("0").rstrip(".") or "0"))
+        row.add_suffix(scale)
+        return row
+
+    def set(self, kind, key, value):
+        if self.loading or self.values[kind].get(key) == value:
+            return
+        self.values[kind][key] = value
+        swaymsg("input", f"type:{kind}", key, value)
+        self.save()
+
+    def save(self):
+        os.makedirs(SWAYD, exist_ok=True)
+        lines = ["# written by Slate Settings (Mouse & Touchpad)"]
+        for kind in ("touchpad", "pointer"):
+            lines.append(f"input type:{kind} {{")
+            lines += [f"    {key} {value}" for key, value in self.values[kind].items()]
+            lines.append("}")
+        tmp = INPUT_CONF + ".new"
+        with open(tmp, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp, INPUT_CONF)
+
+    def refresh(self):
+        try:
+            inputs = swaymsg("-t", "get_inputs", as_json=True) or []
+        except ValueError:
+            inputs = []
+        self.no_pad.set_visible(not any(i.get("type") == "touchpad" for i in inputs))
+
+
 # ---- Printers ---------------------------------------------------------------------
 
 class PrintersPage(Page):
@@ -1941,6 +2052,7 @@ class Window(Adw.ApplicationWindow):
             ("Appearance", "preferences-desktop-appearance-symbolic", lambda: AppearancePage(self)),
             ("Sound", "audio-volume-high-symbolic", SoundPage),
             ("Keyboard", "input-keyboard-symbolic", lambda: KeyboardPage(self)),
+            ("Mouse & Touchpad", "input-mouse-symbolic", lambda: PointerPage(self)),
             ("Power", "battery-good-symbolic", lambda: PowerPage(self)),
             ("Printers", "printer-symbolic", lambda: PrintersPage(self)),
             ("Software Update", "software-update-available-symbolic", lambda: UpdatePage(self)),
@@ -1968,7 +2080,8 @@ class Window(Adw.ApplicationWindow):
 
     def show_page(self, name):
         # `slate-settings update` and `slate-settings software-update` both mean the page.
-        wanted = {"update": "software update"}.get(name.lower(), name.lower().replace("-", " "))
+        wanted = {"update": "software update", "mouse": "mouse & touchpad", "touchpad": "mouse & touchpad"}.get(
+            name.lower(), name.lower().replace("-", " "))
         i = 0
         while (row := self.listbox.get_row_at_index(i)) is not None:
             if row.page_name.lower() == wanted:

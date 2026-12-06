@@ -8,6 +8,7 @@ These run against real components, not mocks. They need a machine with the Slate
 | `slash_e2e.py` | slash + slated + Claude Code, or Codex with `--backend codex`: shell escape, context delta, memory, approvals (given and refused), undo | the agent's answers to factual questions; filesystem state |
 | `serve_e2e.py` | `slash --serve`, the JSON protocol the desktop panel uses: events, approval round trip, /auto | event stream |
 | `undo_e2e.py` | Undo without an agent: slated, `slate undo` and real btrfs snapshots. What a task changed goes back, what came after it stays, a file changed again is left and listed, nothing is applied unasked | filesystem state; the command's output |
+| `touchpad_e2e.py` | What the session does with a touchpad, on a machine without one: a simulated touchpad (uinput) gets the profile's settings (taps click, scrolling follows the fingers, two fingers press the right button), and a swipe with three fingers changes the workspace and brings it back. Needs root and python-evdev: `sudo -E python3 tests/e2e/touchpad_e2e.py`. It moves the focus for a second |
 | `gateway_e2e.py` | An API connection of the person's own: slash, Claude Code, slash's gateway and a scripted OpenAI-format endpoint (`mock_openai.py`); the key stays out of the agent's environment; a refused key is reported at once | the endpoint's request log; event stream |
 
 Run on the dev VM:
