@@ -1,8 +1,9 @@
 name: Image
 
 # Builds the x86_64 image, installs it in a virtual machine and boots what was installed
-# (tests/image/install_test.py): once without a network on a plain disk (no agent
-# program: the image holds none), once on an encrypted one after Claude Code came into
+# (tests/image/install_test.py): once without a network on a plain disk, with the
+# hardware scan answering as on a PC (no agent program: the image holds none; what a
+# PC's scan asks for must be on the image), once on an encrypted one after Claude Code came into
 # the live session and the network went away (the installation copies it), and once
 # with a network (both agent programs are downloaded to the disk) followed by a
 # software update to a release made on the spot (installed on trial, kept from
@@ -73,9 +74,9 @@ jobs:
           nix build --inputs-from . nixpkgs#qemu_kvm --out-link qemu
           echo "$PWD/qemu/bin" >> "$GITHUB_PATH"
           echo "OVMF_FV=$(nix build --inputs-from . nixpkgs#OVMF.fd --no-link --print-out-paths)/FV" >> "$GITHUB_ENV"
-      - name: Install without a network, and boot
+      - name: Install without a network, as on a PC, and boot
         if: inputs.tests != 'update'
-        run: python3 tests/image/install_test.py --iso image/iso/*.iso --firmware "$OVMF_FV/OVMF.fd" --workdir "$RUNNER_TEMP/plain" --offline
+        run: python3 tests/image/install_test.py --iso image/iso/*.iso --firmware "$OVMF_FV/OVMF.fd" --workdir "$RUNNER_TEMP/plain" --offline --pc
       - name: Install and boot, encrypted disk, Claude Code from the live session
         if: inputs.tests != 'update'
         run: python3 tests/image/install_test.py --iso image/iso/*.iso --firmware "$OVMF_FV/OVMF.fd" --workdir "$RUNNER_TEMP/encrypted" --encrypt --live-agent

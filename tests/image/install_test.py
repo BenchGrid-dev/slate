@@ -10,6 +10,14 @@ the image, types the disk's passphrase on the keyboard when the installation is
 encrypted, logs in as the new user on the console (their login shell is slash) and
 checks that the desktop runs. Logs and a screenshot of the desktop stay in --workdir.
 
+A virtual machine is not a PC in two ways that cost a person their installation in
+0.3.1, and the test now stands in for both. It has no Wi-Fi card: the live session gets
+a simulated one (the kernel's mac80211_hwsim) and NetworkManager must find it ready to
+join networks. And the scan of its hardware asks for less than a PC's (no processor
+microcode): with --pc the live session's systemd-detect-virt is covered by one that
+answers "none", so that the installation is made for a PC, as it must be without a
+network too.
+
 With --update REPO it goes on from there, as software update does on a person's
 computer: it makes a release one version newer from the repository (its Slate package
 in a binary cache, its source and signed manifest on a web server the guest reaches),
@@ -302,6 +310,36 @@ def install(args):
         if sorted(states) != [("claude-code", "missing"), ("codex", "missing")] or re.search(r"^[a-z0-9]{32}-(claude-code|codex)-[0-9.]+$", out, re.M):
             raise Failure(f"the image should name the agent programs and hold none of them:\n{out}")
         log("install: the image holds no agent program")
+        # A Wi-Fi card can join networks in the live session. With a simulated card
+        # NetworkManager must come to "disconnected" (ready); "unavailable" is what it
+        # says when no Wi-Fi supplicant runs, as none did until 0.3.1, where a computer
+        # without a cable had no network to install with.
+        status, out = vm.run("modprobe mac80211_hwsim radios=1; "
+                             "for i in $(seq 1 30); do nmcli -t -f TYPE,STATE device status | grep -qx wifi:disconnected && break; sleep 2; done; "
+                             "nmcli -t -f DEVICE,TYPE,STATE device status; systemctl is-active wpa_supplicant; "
+                             # And a network joined here, to find again in the installed system.
+                             "nmcli connection add type wifi con-name SlateTest ifname '*' ssid SlateTest "
+                             "wifi-sec.key-mgmt wpa-psk wifi-sec.psk slatetest123 > /dev/null && echo profile-added; "
+                             "modprobe -r mac80211_hwsim; true", 240)
+        if not re.search(r"^[^:]+:wifi:disconnected$", out, re.M) or "profile-added" not in out:
+            raise Failure(f"a Wi-Fi card is not ready to join networks in the live session (is the supplicant running?):\n{out}")
+        log("install: a (simulated) Wi-Fi card is ready to join networks in the live session")
+        if args.arch == "x86_64":
+            # What the scan of a PC adds to the system is on the image: the microcode of
+            # both processor makers and an Intel NPU's driver.
+            status, out = vm.run("ls /nix/store | grep -E -- '^[a-z0-9]{32}-(microcode-intel|amd-ucode|intel-npu-driver)-[0-9.]+$'; echo listed", 60)
+            lacking = [name for name in ("microcode-intel", "amd-ucode", "intel-npu-driver") if not re.search(rf"^[a-z0-9]{{32}}-{name}-[0-9.]+$", out, re.M)]
+            if lacking:
+                raise Failure(f"the image lacks what a PC's hardware scan asks for ({', '.join(lacking)}):\n{out}")
+        if args.pc:
+            # The scan now answers as on a PC: not a guest's profile, but the processor
+            # maker's microcode (nixos-generate-config asks systemd-detect-virt).
+            status, out = vm.run("printf '#!/bin/sh\\necho none\\n' > /run/detect-virt && chmod +x /run/detect-virt && "
+                                 "mount --bind /run/detect-virt \"$(readlink -f \"$(command -v systemd-detect-virt)\")\" && "
+                                 "nixos-generate-config --show-hardware-config --no-filesystems | grep -E 'updateMicrocode|not-detected|qemu-guest'", 120)
+            if "updateMicrocode" not in out or "qemu-guest" in out:
+                raise Failure(f"the hardware scan does not take this machine for a PC:\n{out}")
+            log("install: the hardware scan takes this machine for a PC (" + ("Intel" if "intel" in out else "AMD") + " microcode)")
         if args.live_agent:
             # What a sign-in in the installer does: Claude Code comes into the live
             # session. Then the network goes away, and the installation has to take the
@@ -323,7 +361,16 @@ def install(args):
         if args.encrypt:
             vm.run(f"printf %s '{PASSPHRASE}' > /tmp/passphrase", 30)
             options += " --passphrase-file /tmp/passphrase"
-        log("install: running slateos-install" + (" --encrypt" if args.encrypt else "") + (", without a network" if args.offline else ""))
+        if args.offline:
+            # What cannot work says so before the disk is touched: the everyday
+            # applications are downloaded, and there is no network.
+            status, out = vm.run(f"slateos-install {options.replace('--apps minimal', '--apps full')} 2>&1; echo REFUSED:$?; "
+                                 f"echo parts=$(lsblk -rno NAME {disk} | wc -l)", 600)
+            if "REFUSED:1" not in out or "Not installed, and nothing on" not in out or "parts=1" not in out:
+                raise Failure(f"without a network, the everyday applications should be refused before the disk is touched:\n{out[-2000:]}")
+            log("install: without a network the everyday applications are refused, and the disk is as it was")
+        log("install: running slateos-install" + (" --encrypt" if args.encrypt else "") + (", without a network" if args.offline else "")
+            + (", as on a PC" if args.pc else ""))
         started = time.monotonic()
         status, out = vm.run(f"slateos-install {options} 2>&1", 3000)
         if status != 0:
@@ -416,7 +463,10 @@ def boot(args):
             "echo provider=$(stat -c %a:%U ~/.config/slate/provider.toml):$(slate provider show | tr -d ' '); "
             # The agent programs: the ones the installation downloaded, and they run.
             "echo programs=$(tr -d ' \\n' < /etc/slateos/settings.json):"
-            "$(command -v claude > /dev/null && claude --version | tr ' ' _):$(command -v codex > /dev/null && codex --version | tr ' ' _)"
+            "$(command -v claude > /dev/null && claude --version | tr ' ' _):$(command -v codex > /dev/null && codex --version | tr ' ' _); "
+            # The network joined in the live session, and what the hardware scan wrote.
+            "echo known=$(nmcli -t -f NAME connection show | grep -cx SlateTest):$(stat -c %a:%U /etc/NetworkManager/system-connections); "
+            "echo scan=$(grep -c updateMicrocode /etc/slateos/hardware-configuration.nix):$(grep -c qemu-guest /etc/slateos/hardware-configuration.nix)"
         )
         want = expected_programs(args)
         programs = (r'programs=\{"agents":\[' + ",".join(f'"{name}"' for name in want) + r"\]\}:"
@@ -442,12 +492,16 @@ def boot(args):
                 missing.append("the agent's connection in the new home (provider.toml, private, the user's)")
             if not re.search(programs, out, re.M):
                 missing.append(f"the agent programs {', '.join(want) or 'none (and none on PATH)'}, in settings.json and running")
+            if "known=1:700:root" not in out:
+                missing.append("the network joined in the live session (known to NetworkManager, its file root's alone)")
+            if not re.search(r"scan=1:0" if args.pc else r"scan=0:1", out):
+                missing.append("the hardware configuration of " + ("a PC (microcode, no guest profile)" if args.pc else "a virtual machine"))
             if not missing:
                 break
             if time.monotonic() > deadline:
                 raise Failure("boot: the installed system lacks " + "; ".join(missing) + f". The checks printed:\n{out}")
             time.sleep(10 * args.patience)
-        results = [line.strip() for line in out.splitlines() if line.strip()][-8:]  # after the echoed command
+        results = [line.strip() for line in out.splitlines() if line.strip()][-10:]  # after the echoed command
         log("boot: the desktop runs: " + " | ".join(results))
         time.sleep(10 * args.patience)
         vm.screenshot("desktop.png")
@@ -699,7 +753,9 @@ def main():
     parser.add_argument("--cpus", type=int, default=min(4, os.cpu_count() or 2))
     parser.add_argument("--disk-size", default="32G")
     parser.add_argument("--encrypt", action="store_true", help="install on an encrypted disk and type its passphrase at boot")
-    parser.add_argument("--offline", action="store_true", help="install without a network (the minimal application set promises to need none)")
+    parser.add_argument("--offline", action="store_true", help="install without a network (the minimal applications are on the image)")
+    parser.add_argument("--pc", action="store_true", help="make the hardware scan answer as on a PC, not in a virtual machine: "
+                        "the installation is then made with the processor's microcode (x86_64)")
     parser.add_argument("--live-agent", action="store_true", help="download Claude Code into the live session first, as a sign-in in the installer "
                         "does, then turn the network off: the installation takes the program from the live session")
     parser.add_argument("--patience", type=float, help="multiply every wait (default 1, or 8 under emulation)")
