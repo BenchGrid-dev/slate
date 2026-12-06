@@ -251,6 +251,7 @@ let
   '';
   # The supervised services of a session, (re)started when it begins.
   sessionUnits = [ "slate-desktop.service" "slate-notify.service" "slate-panel.service" "slate-dock.service" "slate-apps.service"
+    "slate-desktop-files.service" "slate-desktop-backdrop.service"
     "slate-idle.service" "slate-battery.service" "slate-mirror.service" ]
     ++ lib.optional (inputMethods != [ ]) "slate-input-method.service"
     ++ lib.optionals cfg.update.enable [ "slate-update-notify.path" "slate-update-notify.service" ];
@@ -589,6 +590,22 @@ let
     '';
     meta.mainProgram = "slate-dock";
   };
+  # Files on the desktop and its right-click menu (new folder, new document, paste,
+  # arrange): Xfce's desktop manager, which shows ~/Desktop on a layer of its own, with
+  # two changes. It paints no picture of its own choosing: its layer is not see-through,
+  # so slate-theme tells it the wallpaper for each screen (`slate-theme desktop`), and
+  # a screen it was not told about stays plain instead of showing Xfce's. And its
+  # "Desktop Settings" opens Settings, Appearance, not Xfce's own dialog.
+  slateDesktopFiles = (pkgs.xfdesktop or pkgs.xfce.xfdesktop).overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace src/xfdesktop-backdrop-manager.c \
+        --replace-fail 'xfconf_channel_get_int(channel, prop_name, XFCE_BACKDROP_IMAGE_ZOOMED)' \
+                       'xfconf_channel_get_int(channel, prop_name, XFCE_BACKDROP_IMAGE_NONE)'
+      substituteInPlace src/xfdesktop-file-icon-manager.c \
+        --replace-fail 'gchar *cmd = g_find_program_in_path("xfdesktop-settings");' \
+                       'gchar *cmd = g_strdup("slate-settings appearance");'
+    '';
+  });
   # The notification service: the cards top-right and the centre behind the clock.
   slateNotify = pkgs.stdenv.mkDerivation {
     pname = "slate-notify";
@@ -964,6 +981,8 @@ in
         # GTK4, so the agent works in them through the person's input, as in Settings.
         mission-center gnome-disk-utility
         xdg-user-dirs
+        # The desktop's files and menu; exo edits the launchers and links made there.
+        slateDesktopFiles (pkgs.xfce4-exo or pkgs.xfce.exo)
         # The look: GTK3 apps drawn like libadwaita ones, rounded app icons, a clear cursor.
         adw-gtk3 colloid-icon-theme bibata-cursors adwaita-icon-theme gnome-themes-extra
       ])
@@ -1048,6 +1067,8 @@ in
       }];
     };
     services.gvfs.enable = lib.mkIf cfg.desktop.enable true;
+    # The settings store of the Xfce parts (Thunar, the desktop's files).
+    programs.xfconf.enable = lib.mkIf cfg.desktop.enable true;
 
     # A computer, not only a VM: firmware for Wi-Fi, Bluetooth and graphics chips,
     # compressed swap in memory (small machines run a browser and an agent), and the
@@ -1134,6 +1155,33 @@ in
       extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
     };
     environment.etc = lib.mkIf cfg.desktop.enable {
+      # The desktop shows what is in ~/Desktop and removable drives; the home, the file
+      # system and the trash have their places in the file manager and the dock. No
+      # application menu on a right click and no window list on a middle click: the
+      # dock and Alt+Tab are those.
+      "xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml".text = ''
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfce4-desktop" version="1.0">
+          <property name="desktop-icons" type="empty">
+            <property name="file-icons" type="empty">
+              <property name="show-home" type="bool" value="false"/>
+              <property name="show-filesystem" type="bool" value="false"/>
+              <property name="show-trash" type="bool" value="false"/>
+              <property name="show-removable" type="bool" value="true"/>
+            </property>
+          </property>
+          <property name="backdrop" type="empty">
+            <property name="single-workspace-mode" type="bool" value="true"/>
+            <property name="single-workspace-number" type="int" value="0"/>
+          </property>
+          <property name="desktop-menu" type="empty">
+            <property name="show" type="bool" value="false"/>
+          </property>
+          <property name="windowlist-menu" type="empty">
+            <property name="show" type="bool" value="false"/>
+          </property>
+        </channel>
+      '';
       # Which folders a new home gets (xdg-user-dirs-update, at the first login).
       "xdg/user-dirs.defaults".text = ''
         DESKTOP=Desktop
@@ -1281,6 +1329,37 @@ in
         ExecStart = "${slateIdle}/bin/slate-idle";
         Restart = "always";
         RestartSec = 1;
+      };
+    };
+
+    # The desktop's files and right-click menu.
+    systemd.user.services.slate-desktop-files = lib.mkIf cfg.desktop.enable {
+      description = "Files and the menu on the desktop";
+      partOf = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
+      path = [ pkg "/run/wrappers" "/etc/profiles/per-user/%u" "/run/current-system/sw" ];
+      serviceConfig = {
+        ExecStart = "${slateDesktopFiles}/bin/xfdesktop";
+        Restart = "always";
+        RestartSec = 2;
+      };
+    };
+    # A screen plugged in later gets the wallpaper too (the desktop manager keeps it
+    # for each screen by name).
+    systemd.user.services.slate-desktop-backdrop = lib.mkIf cfg.desktop.enable {
+      description = "The wallpaper on screens that come and go";
+      partOf = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
+      path = [ pkg "/run/wrappers" "/etc/profiles/per-user/%u" "/run/current-system/sw" ];
+      script = ''
+        swaymsg -t subscribe -m '["output"]' | while read -r _; do
+          sleep 1
+          slate-theme desktop
+        done
+      '';
+      serviceConfig = {
+        Restart = "always";
+        RestartSec = 2;
       };
     };
 

@@ -481,7 +481,7 @@ def boot(args):
         # The login shell is slash: `!` hands a line to the real shell. slash shows the
         # line as it is typed, so nothing a check looks for is spelled out in it.
         checks = (
-            "systemctl --user is-active slate-desktop slate-dock slate-panel slate-notify slated | tr '\\n' ' '; echo; "
+            "systemctl --user is-active slate-desktop slate-dock slate-panel slate-notify slate-desktop-files slated | tr '\\n' ' '; echo; "
             "echo sway=$(pgrep -cx sway); slateos-version; "
             "echo root=$(findmnt -no FSTYPE /); echo disks=$(lsblk -rno TYPE | sort -u | tr '\\n' ,); "
             # Old snapshots can go: slated has no complaint, and the person may do what it
@@ -510,8 +510,8 @@ def boot(args):
         while True:
             _, out = vm.run(checks, 120, prefix="!")
             missing = []
-            if "active active active active active" not in out:
-                missing.append("the desktop's services (slate-desktop, slate-dock, slate-panel, slate-notify, slated)")
+            if "active active active active active active" not in out:
+                missing.append("the desktop's services (slate-desktop, slate-dock, slate-panel, slate-notify, slate-desktop-files, slated)")
             if not re.search(r"sway=[1-9]", out):
                 missing.append("the compositor")
             if args.version and f"SlateOS {args.version}" not in out:

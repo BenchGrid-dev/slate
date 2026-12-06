@@ -8,6 +8,8 @@
                                     (for machines without a GPU, or for legibility)
     slate-theme status              what is set
     slate-theme apply               re-apply the saved choices (used at login)
+    slate-theme desktop             the wallpaper again for the screens that are there
+                                    now (when one was plugged in)
 
 What a theme touches: GTK and libadwaita apps (the color-scheme and gtk-theme keys the
 settings portal serves, and gtk-application-prefer-dark-theme in GTK4's settings.ini for
@@ -18,6 +20,7 @@ notifications and the Slate prompt read the saved choice (theme.json) themselves
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -197,11 +200,35 @@ def write_ini_key(path, section, key, value):
     os.replace(path + ".tmp", path)
 
 
+def desktop_backdrop(state):
+    """The wallpaper once more, where the desktop's files are. Xfce's desktop manager
+    shows ~/Desktop on a layer of its own, above sway's background and not see-through,
+    so it paints the wallpaper too. Its settings are kept for each screen by the
+    screen's name; the agent's screen is left out and stays plain."""
+    if shutil.which("xfconf-query") is None:
+        return
+    wallpaper = wallpaper_for(state)
+    try:
+        outputs = json.loads(subprocess.run(["swaymsg", "-t", "get_outputs"], capture_output=True, text=True, timeout=5).stdout or "[]")
+    except Exception:  # noqa: BLE001
+        return
+    for output in outputs:
+        name = output.get("name", "")
+        if not name or name.startswith("HEADLESS-"):
+            continue
+        base = f"/backdrop/screen0/monitor{name}/workspace0"
+        # image-style 5: zoomed to cover the screen, as sway's "fill".
+        for prop, kind, value in ((f"{base}/last-image", "string", wallpaper), (f"{base}/image-style", "int", "5"),
+                                  (f"{base}/color-style", "int", "0")):
+            run(["xfconf-query", "-c", "xfce4-desktop", "-p", prop, "-n", "-t", kind, "-s", value])
+
+
 def apply(state):
     t = THEMES[state["theme"]]
     wallpaper = wallpaper_for(state)
     covered = cover_background(wallpaper)
     apply_transparency(state)
+    desktop_backdrop(state)
 
     # GTK3 reads gsettings; GTK4/libadwaita, foot and others read the portal, which reads the same keys.
     for key, val in (("color-scheme", t["color_scheme"]), ("gtk-theme", t["gtk"]), ("icon-theme", t["icons"])):
@@ -283,6 +310,9 @@ def main():
         print(json.dumps(state))
         return
     cmd = args[0]
+    if cmd == "desktop":
+        desktop_backdrop(state)
+        return
     if cmd in ("dark", "light"):
         state["theme"] = cmd
     elif cmd == "wallpaper":
