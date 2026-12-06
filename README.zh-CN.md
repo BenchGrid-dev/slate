@@ -142,13 +142,13 @@ Slate 启动官方 **Claude Code** 或 **Codex** CLI，通过其无头运行接�
    Windows 上：`copy /b slateos-0.3.1-x86_64-linux.iso.part1+slateos-0.3.1-x86_64-linux.iso.part2 slateos-0.3.1-x86_64-linux.iso`。ARM 版把 `x86_64` 换成 `aarch64` 即可。
 2. 把镜像挂到虚拟机的光驱上，或写入 4 GB 以上的 U 盘。虚拟机需以 UEFI 方式启动，磁盘不小于 20 GB；发布前的测试使用 4 核、6 GB 内存和 32 GB 磁盘。
 3. 从镜像启动。桌面出现后会给出 **Try SlateOS** 和 **Install SlateOS** 两个选择；安装之前，电脑上的任何内容都不会被改动。
-4. 安装器依次询问磁盘、账户、Agent 如何连接模型、应用集合以及是否加密磁盘。请保持联网：镜像不含任何 Agent 程序，安装过程会下载 Claude Code 和 Codex。
+4. 安装器的第一步是联网：列出附近的 Wi-Fi，输入密码即可加入；插网线或用手机 USB 共享网络也可以。随后依次询问磁盘、账户、Agent 如何连接模型、应用集合以及是否加密磁盘。镜像不含任何 Agent 程序，安装过程会下载 Claude Code 和 Codex。没有网络时仍可安装，但只有最小应用集合，并且在首次联网启动之前没有 Agent。
 
 安装前请了解：
 
-- SlateOS 处于 pre-alpha 阶段，目前只在虚拟机中安装和启动过（x86_64 使用 QEMU/KVM，ARM 使用 QEMU）。**建议在虚拟机里体验**；尚未在真机上做过安装。
-- 安装器会占用并清空你选择的整块磁盘，不支持与其他系统并存。
-- 电脑需以 UEFI 方式启动，并关闭 Secure Boot。
+- SlateOS 处于 pre-alpha 阶段，目前只在虚拟机中安装和启动过（x86_64 使用 QEMU/KVM，ARM 使用 QEMU）。**建议在虚拟机里体验。**第一次在真机（0.3.1，一台 Dell 笔记本）上的安装没有成功；导致失败的问题已在 0.3.2 修复，目前还没有一次完成的真机安装。
+- 安装器会占用并清空你选择的整块磁盘，不支持与其他系统并存。清空之前它会先检查这台电脑能否装成：是否以 UEFI 方式启动，硬件所需的软件能否从网络取得或已在镜像中。
+- 电脑需以 UEFI 方式启动，并关闭 Secure Boot。TPM 不必关闭：SlateOS 不使用它，加密磁盘在每次开机时询问口令。
 - 驱动来自 NixOS 26.05 及可再分发固件：Intel 和 AMD 的显卡、常见的 Wi-Fi 与蓝牙芯片预期可用。NVIDIA 显卡使用开源驱动（nouveau），SlateOS 尚未在其上测试；需要非自由驱动的 Wi-Fi 芯片（部分 Broadcom）没有驱动。
 - Agent 需要 Claude 订阅、ChatGPT 订阅，或你自己的模型 API key。
 

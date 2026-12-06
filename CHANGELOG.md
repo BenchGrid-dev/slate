@@ -4,6 +4,32 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 
 ## Unreleased
 
+Fixes for installing SlateOS on a PC, found on the first one it was tried on. Wi-Fi works in the live session, the installer starts by connecting to the internet, and nothing is erased before SlateOS has checked that the installation can work on this computer. An installed system changes little: this release is about the image.
+
+Upgrading from 0.3.1:
+
+- To install SlateOS on a computer, use this release's image. The 0.3.1 image cannot join a Wi-Fi network, and without a network it erases a PC's disk and then fails.
+- An installed system finds this release in Settings, Software Update, as it found 0.3.1. What changes there is small: Settings, Network says "No cable" for a network card with nothing plugged in, and says so when a Wi-Fi card is there and cannot be used.
+- Scripts that call `slateos-install`: it now refuses, before it touches the disk, what could not work (`--apps full` without the internet, a computer started in legacy mode, a system that cannot be worked out for this computer). A refusal exits with 1 and its last line starts with "Not installed, and nothing on".
+
+Changes since 0.3.1:
+
+- **Fix: no Wi-Fi in the live session.** Every Wi-Fi card showed as unavailable, in the installer's session and in Try SlateOS, with its driver loaded and its firmware in place. The image turned off the option through which NetworkManager gets its Wi-Fi supplicant, a line that dates from an older nixpkgs where it kept a second supplicant from starting. No virtual machine has a Wi-Fi card, so nothing showed it. A laptop without a cable had no network to install with. Installed systems were not affected.
+- **Fix: an installation without a network failed on a PC, after the disk was erased.** The image carries the system an installation builds, so that the minimal installation needs no network. That system was made with a virtual machine's hardware configuration. On a PC the hardware scan adds the processor maker's microcode, and Nix, not finding it on the image, went to build it from sources it could not download; the installation stopped with the disk already erased. The image now carries what the scan adds on a PC: the microcode of Intel and AMD processors and the driver and firmware of an Intel NPU, about 40 MB.
+- **The installer starts with the internet.** It had no step for it. The first step now shows whether the internet answers, the Wi-Fi networks in range (choose one, type its password), and the wired connections; a phone that shares its connection over USB counts as a cable. Continue waits for the internet. Install Offline is there and says first what it leaves: no agent, because the agent's programs are downloaded, and the minimal applications. The agent's step is then left out and the everyday applications are greyed out, with the reason. Before the erase the internet is asked once more.
+- **Nothing is erased before the installation is known to be possible.** `slateos-install` used to partition first and find out later. It now checks this computer first: that it started in UEFI mode (the boot loader cannot be installed otherwise), whether the internet answers, and that the system for this computer can be worked out, from the description the installation will build from and the scan of this computer's hardware. Without the internet, nothing in that system may be a download. What cannot work is refused with the reason and what to do, and the disk still holds what it held. The check takes a few seconds.
+- The networks joined while installing, Wi-Fi passwords included, are known to the installed system: it connects where the installer did, which is where it downloads its agent's programs and reaches a model. They are NetworkManager's own files and stay readable by root alone.
+- Fix: when an installation stopped, the installer could show an earlier line of its output as "the last message" instead of the reason. It now reads the output to its end first.
+- The image test covers what a virtual machine does not have: a simulated Wi-Fi card that NetworkManager must find ready, an installation without a network with the hardware scan answering as on a PC, a refusal that leaves the disk untouched, and a network saved in the live session and found in the installed system.
+
+Known limitations, where they differ from 0.3.1's:
+
+- No installation on real hardware has been completed yet. The one attempt (0.3.1, a Dell laptop with an Intel processor and Intel Wi-Fi) is what found the two faults above; their fixes were tested in virtual machines, with a simulated Wi-Fi card and access point and a hardware scan made to answer as on a PC.
+- Without the internet, a guest of VirtualBox, VMware, Hyper-V or Parallels cannot be installed: its hardware scan asks for that hypervisor's tools, which the image does not carry. The installer says so before it erases. With the internet they are downloaded.
+- A Wi-Fi network that wants a sign-in in the browser (a hotel's, an airport's) counts as no internet until you have signed in; the live session's Firefox can do that.
+- The ARM image was evaluated and built by the release, not installed again by hand for this release.
+- The packages are still those 0.3.0 was built with (nixos-26.05 of 2026-11-08).
+
 ## 0.3.1 — 2026-12-05
 
 Fixes found in the first days of 0.3.0. Undo takes back what a task changed and leaves what you did afterwards, and it shows its plan and asks before it changes anything. The agent is no longer asked about every look at a window, and a deletion after `cd` is judged in the folder it happens in.
