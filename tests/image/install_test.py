@@ -564,19 +564,21 @@ def locked_at_login(vm, args):
     before the desktop shows, with the keys working again behind it, and the person's
     password, typed on the computer's keyboard, must open it."""
     # The lock screen's name, by the note it wrote when the compositor had locked the
-    # session, and the mode sway's keys are in.
+    # session; the mode sway's keys are in; and the mode they were in until the lock
+    # screen was up, as the session's start noted it ("starting" has no bindings).
     state = ("echo lock=$(cat /proc/$(cat $XDG_RUNTIME_DIR/slate-lock.ready 2> /dev/null)/comm 2> /dev/null):"
-             "$(swaymsg -s $(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -n 1) -t get_binding_state | tr -dc a-z):end")
-    locked, opened = "lock=slate-locker:namedefault:end", "lock=:namedefault:end"
+             "$(swaymsg -s $(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -n 1) -t get_binding_state | tr -dc a-z):"
+             "$(cat $XDG_RUNTIME_DIR/sway-ipc.*.sock.started 2> /dev/null):end")
+    locked, opened = "lock=slate-locker:namedefault:namestarting:end", "lock=:namedefault:"
     _, out = vm.run(state, 120, prefix="!")
     if args.encrypt:
-        if opened not in out:
+        if opened + ":end" not in out:
             raise Failure(f"boot: the disk's passphrase was typed, and the session is not open with its keys:\n{out}")
         log("boot: the disk's passphrase was the password; the session is open")
         return
     if locked not in out:
         raise Failure("boot: the session started by itself and is not behind SlateOS's lock screen "
-                      f"(or its keys are not back):\n{out}")
+                      f"(or its keys worked before the lock, or are not back):\n{out}")
     vm.screenshot("locked.png")
     vm.type_keys(PASSWORD + "\n")
     deadline = time.monotonic() + 60 * args.patience

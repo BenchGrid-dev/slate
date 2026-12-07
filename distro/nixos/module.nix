@@ -300,15 +300,6 @@ let
   lockAtLogin = cfg.desktop.enable && cfg.desktop.screenLock && cfg.desktop.autologinUser != null
     && (if cfg.desktop.lockAtLogin != null then cfg.desktop.lockAtLogin
         else config.boot.initrd.luks.devices == { });
-  # After a reload of sway's configuration (which leaves it in the mode without
-  # bindings again): the keys are back at once in a session that has been through its
-  # start, and in one that is older than this arrangement (it has no note; no start
-  # takes a minute). In a session that is starting they stay away.
-  slateSessionKeys = pkgs.writeShellScript "slate-session-keys" ''
-    if [ -e "$SWAYSOCK.started" ] || [ $(( $(date +%s) - $(stat -c %Y "$SWAYSOCK") )) -gt 60 ]; then
-      swaymsg mode default
-    fi
-  '';
   # The first thing the session runs: the background screen if the backend gave none,
   # the person's focus on a real screen (sway focuses the first output, which can be the
   # headless one, and the first windows would open there), then the display handed to
@@ -322,6 +313,9 @@ let
       # cannot be locked ends: it is not handed over open.
       started="$SWAYSOCK.started"
       if [ ! -e "$started" ]; then
+        # The mode the keys are in now, for the note: "starting" is what kept them
+        # from doing anything so far.
+        keys=$(swaymsg -t get_binding_state | tr -dc a-z)
         ${slateLock}/bin/slate-lock
         if [ ! -e "''${XDG_RUNTIME_DIR:-/tmp}/slate-lock.ready" ]; then
           echo "slateos-session-start: the screen could not be locked at login; the session ends" >&2
@@ -329,7 +323,7 @@ let
           swaymsg exit
           exit 1
         fi
-        : > "$started"
+        echo "$keys" > "$started"
       fi
       swaymsg mode default
     ''}
@@ -1376,14 +1370,14 @@ in
       "slate/sway.d/effects.conf" = lib.mkIf cfg.desktop.effects { source = ../desktop/sway/effects.conf; };
       # A session that starts locked (lockAtLogin): until slateos-session-start has
       # the lock screen up, the keys do nothing. The mode has one binding because a
-      # mode exists by having one. A reload reads this file again; in a session that
-      # has started, the keys are back at once. Read last by the configuration: a
-      # binding after `mode "starting"` would be that mode's.
+      # mode exists by having one. sway enters it when it starts, before it reads
+      # any input (a command it defers); a reload does not run that command and
+      # leaves the default mode, so the keys of a running session stay. Read last
+      # by the configuration: nothing should follow a change of mode.
       "slate/sway-login.d/starting.conf" = lib.mkIf lockAtLogin {
         text = ''
           mode "starting" bindsym --no-warn XF86Launch9 nop
           mode "starting"
-          exec_always ${slateSessionKeys}
         '';
       };
       # After the panel, the dock and the first terminal are up.
