@@ -541,6 +541,7 @@ def boot(args):
             time.sleep(10 * args.patience)
         results = [line.strip() for line in out.splitlines() if line.strip()][-12:]  # after the echoed command
         log("boot: the desktop runs: " + " | ".join(results))
+        locked_at_login(vm, args)
         time.sleep(10 * args.patience)
         vm.screenshot("desktop.png")
         if args.live_agent:
@@ -555,6 +556,39 @@ def boot(args):
             pass
         vm.stop()
         raise
+
+
+def locked_at_login(vm, args):
+    """The session started by itself: nobody typed a password. Unless the disk's
+    passphrase was asked while the computer started, the lock screen must be up
+    before the desktop shows, with the keys working again behind it, and the person's
+    password, typed on the computer's keyboard, must open it."""
+    # The lock screen's name, by the note it wrote when the compositor had locked the
+    # session, and the mode sway's keys are in.
+    state = ("echo lock=$(cat /proc/$(cat $XDG_RUNTIME_DIR/slate-lock.ready 2> /dev/null)/comm 2> /dev/null):"
+             "$(swaymsg -s $(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -n 1) -t get_binding_state | tr -dc a-z):end")
+    locked, opened = "lock=slate-locker:namedefault:end", "lock=:namedefault:end"
+    _, out = vm.run(state, 120, prefix="!")
+    if args.encrypt:
+        if opened not in out:
+            raise Failure(f"boot: the disk's passphrase was typed, and the session is not open with its keys:\n{out}")
+        log("boot: the disk's passphrase was the password; the session is open")
+        return
+    if locked not in out:
+        raise Failure("boot: the session started by itself and is not behind SlateOS's lock screen "
+                      f"(or its keys are not back):\n{out}")
+    vm.screenshot("locked.png")
+    vm.type_keys(PASSWORD + "\n")
+    deadline = time.monotonic() + 60 * args.patience
+    while True:
+        _, out = vm.run(state, 120, prefix="!")
+        if opened in out:
+            break
+        if time.monotonic() > deadline:
+            vm.screenshot("still-locked.png")
+            raise Failure(f"boot: the password, typed on the keyboard, did not open the lock screen:\n{out}")
+        time.sleep(5 * args.patience)
+    log("boot: the session started locked, and the password typed on the keyboard opened it")
 
 
 def add_programs(vm):

@@ -293,11 +293,46 @@ let
     "slate-idle.service" "slate-battery.service" "slate-mirror.service" ]
     ++ lib.optional (inputMethods != [ ]) "slate-input-method.service"
     ++ lib.optionals cfg.update.enable [ "slate-update-notify.path" "slate-update-notify.service" ];
+  # Whether a session starts locked. One that starts by itself (autologinUser) was
+  # given to whoever turned the computer on: unless a passphrase for the disk was
+  # asked while it started, the lock screen comes before the desktop. A configuration
+  # can say so either way (desktop.lockAtLogin).
+  lockAtLogin = cfg.desktop.enable && cfg.desktop.screenLock && cfg.desktop.autologinUser != null
+    && (if cfg.desktop.lockAtLogin != null then cfg.desktop.lockAtLogin
+        else config.boot.initrd.luks.devices == { });
+  # After a reload of sway's configuration (which leaves it in the mode without
+  # bindings again): the keys are back at once in a session that has been through its
+  # start, and in one that is older than this arrangement (it has no note; no start
+  # takes a minute). In a session that is starting they stay away.
+  slateSessionKeys = pkgs.writeShellScript "slate-session-keys" ''
+    if [ -e "$SWAYSOCK.started" ] || [ $(( $(date +%s) - $(stat -c %Y "$SWAYSOCK") )) -gt 60 ]; then
+      swaymsg mode default
+    fi
+  '';
   # The first thing the session runs: the background screen if the backend gave none,
   # the person's focus on a real screen (sway focuses the first output, which can be the
   # headless one, and the first windows would open there), then the display handed to
   # systemd and the supervised desktop services started.
   slateosSessionStart = pkgs.writeShellScriptBin "slateos-session-start" ''
+    ${lib.optionalString lockAtLogin ''
+      # Nobody typed a password to get here: the screen is locked before anything is
+      # on it. Until the lock screen is up no key does anything either (the mode
+      # "starting", /etc/slate/sway-login.d/starting.conf). The desktop then starts behind
+      # the lock, and is there when the password has been typed. A session that
+      # cannot be locked ends: it is not handed over open.
+      started="$SWAYSOCK.started"
+      if [ ! -e "$started" ]; then
+        ${slateLock}/bin/slate-lock
+        if [ ! -e "''${XDG_RUNTIME_DIR:-/tmp}/slate-lock.ready" ]; then
+          echo "slateos-session-start: the screen could not be locked at login; the session ends" >&2
+          sleep 3
+          swaymsg exit
+          exit 1
+        fi
+        : > "$started"
+      fi
+      swaymsg mode default
+    ''}
     outputs() { swaymsg -t get_outputs | grep -o '"name": "[^"]*"' | cut -d'"' -f4; }
     outputs | grep -q '^HEADLESS-' || swaymsg create_output
     # Both screens, before anything opens on them: on a slow machine they take a moment
@@ -856,7 +891,26 @@ in
     desktop.autologinUser = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "With desktop.enable, log this user straight into sway instead of showing a greeter.";
+      description = ''
+        With desktop.enable, start this user's session when the computer starts,
+        instead of showing a greeter. The session starts locked unless the disk's
+        passphrase was asked (desktop.lockAtLogin): the person's password is still
+        what opens the desktop.
+      '';
+    };
+
+    desktop.lockAtLogin = lib.mkOption {
+      type = lib.types.nullOr lib.types.bool;
+      default = null;
+      description = ''
+        Whether a session that starts by itself (desktop.autologinUser) starts with
+        the lock screen: the desktop is there, behind it, once the person's password
+        has been typed. Null, the default: yes, unless the disk is encrypted and its
+        passphrase was asked while the computer started
+        (boot.initrd.luks.devices), which is the password then. False hands the
+        desktop to whoever turns the computer on. Without desktop.screenLock there
+        is no lock screen to start with.
+      '';
     };
 
     desktop.screenLock = lib.mkOption {
@@ -1320,6 +1374,18 @@ in
       "slate/wallpaper-dark.jpg".source = ../desktop/wallpaper-dark.jpg;
       "slate/wallpaper-light.jpg".source = ../desktop/wallpaper-light.jpg;
       "slate/sway.d/effects.conf" = lib.mkIf cfg.desktop.effects { source = ../desktop/sway/effects.conf; };
+      # A session that starts locked (lockAtLogin): until slateos-session-start has
+      # the lock screen up, the keys do nothing. The mode has one binding because a
+      # mode exists by having one. A reload reads this file again; in a session that
+      # has started, the keys are back at once. Read last by the configuration: a
+      # binding after `mode "starting"` would be that mode's.
+      "slate/sway-login.d/starting.conf" = lib.mkIf lockAtLogin {
+        text = ''
+          mode "starting" bindsym --no-warn XF86Launch9 nop
+          mode "starting"
+          exec_always ${slateSessionKeys}
+        '';
+      };
       # After the panel, the dock and the first terminal are up.
       "slate/dock.json".source = dockDefaults;
       "slate/swayosd.css".source = ../desktop/swayosd/style.css;
