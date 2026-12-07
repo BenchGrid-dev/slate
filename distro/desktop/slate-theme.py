@@ -12,6 +12,9 @@
     slate-theme get-font NAME       download a font its maker gives away (misans), and
                                     use it for Chinese
     slate-theme remove-font NAME    remove a downloaded font
+    slate-theme battery-percentage on|off
+                                    the battery's charge as a number beside its icon in
+                                    the menu bar (off: only when it runs low)
     slate-theme status              what is set
     slate-theme apply               re-apply the saved choices (used at login)
     slate-theme desktop             the wallpaper again for the screens that are there
@@ -32,6 +35,7 @@ is opened again.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -308,6 +312,44 @@ def write_fuzzel(state):
         f.writelines(out)
 
 
+PANEL_MARK = "// written by slate-theme from the system's file; do not edit, use `slate-theme`\n"
+
+
+def write_panel(state):
+    """The menu bar's own configuration, where the person changed something in it: the
+    system's file with the battery's number beside its icon. Without a change there is
+    no file of the person's, and the bar reads the system's. A file somebody else put
+    there is left alone."""
+    user = os.path.join(WAYBAR_USER, "config.jsonc")
+    ours = False
+    try:
+        with open(user, encoding="utf-8") as f:
+            ours = f.readline() == PANEL_MARK
+    except OSError:
+        ours = not os.path.exists(user)
+    if not ours:
+        return
+    system = os.path.join(SYSTEM_WAYBAR, "config.jsonc")
+    if not state.get("battery_percentage") or not os.path.exists(system):
+        if os.path.exists(user):
+            os.remove(user)
+        return
+    out, inside = [PANEL_MARK], False
+    with open(system, encoding="utf-8") as f:
+        for line in f:
+            if line.strip().startswith('"battery"'):
+                inside = True
+            elif inside and line.strip().startswith("}"):
+                inside = False
+            m = re.match(r'^(\s*"format(?:-charging|-plugged|-full)?":\s*")(.*)$', line) if inside else None
+            if m and "{capacity}" not in m.group(2):
+                line = f"{m.group(1)}{{capacity}}% {m.group(2).lstrip()}\n"
+            out.append(line)
+    os.makedirs(WAYBAR_USER, exist_ok=True)
+    with open(user, "w", encoding="utf-8") as f:
+        f.writelines(out)
+
+
 def desktop_backdrop(state):
     """The wallpaper once more, where the desktop's files are. Xfce's desktop manager
     shows ~/Desktop on a layer of its own, above sway's background and not see-through,
@@ -359,6 +401,7 @@ def apply(state):
     # waybar: the user's style overrides the system one; it imports the system file of
     # the theme so system updates keep applying. SIGUSR2 reloads it.
     os.makedirs(WAYBAR_USER, exist_ok=True)
+    write_panel(state)
     src = os.path.join(SYSTEM_WAYBAR, t["waybar_css"])
     if os.path.exists(src):
         with open(os.path.join(WAYBAR_USER, "style.css"), "w") as f:
@@ -481,6 +524,14 @@ def main():
             print("usage: slate-theme transparency on|reduced", file=sys.stderr)
             sys.exit(2)
         state["transparency"] = args[1]
+    elif cmd == "battery-percentage":
+        if len(args) < 2 or args[1] not in ("on", "off"):
+            print("usage: slate-theme battery-percentage on|off", file=sys.stderr)
+            sys.exit(2)
+        if args[1] == "on":
+            state["battery_percentage"] = True
+        else:
+            state.pop("battery_percentage", None)
     elif cmd == "apply":
         pass
     else:

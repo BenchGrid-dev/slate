@@ -627,11 +627,13 @@ let
     # `slate-session-menu restart`: without the menu (Settings, Software Update).
     case "''${1:-}" in
       restart) choice="Restart" ;;
-      *) choice=$(printf '%s\n' "Lock Screen" "Log Out" "Restart" "Shut Down" \
-        | ${pkgs.fuzzel}/bin/fuzzel --dmenu --prompt "" --placeholder "SlateOS" --lines 4 --width 22 --no-icons) ;;
+      *) choice=$(printf '%s\n' "Lock Screen" "Sleep" "Log Out" "Restart" "Shut Down" \
+        | ${pkgs.fuzzel}/bin/fuzzel --dmenu --prompt "" --placeholder "SlateOS" --lines 5 --width 22 --no-icons) ;;
     esac
     case "$choice" in
       "Lock Screen") exec slate-lock ;;
+      # The kernel's suspend, as closing the lid: the screen locks first (slate-idle).
+      "Sleep") exec systemctl suspend ;;
       "Log Out") close_all "Log out" && exec swaymsg exit ;;
       "Restart") close_all "Restart" && exec systemctl reboot ;;
       "Shut Down") close_all "Shut down" && exec systemctl poweroff ;;
@@ -761,11 +763,13 @@ let
     buildInputs = [ pkgs.gtk4 pkgs.gtk4-layer-shell pkgs.gdk-pixbuf (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) ];
     preFixup = ''
       gappsWrapperArgs+=(--set LD_PRELOAD "${pkgs.gtk4-layer-shell}/lib/libgtk4-layer-shell.so")
+      gappsWrapperArgs+=(--set SLATE_NOTIFY_ICONS "$out/share/slate-notify")
     '';
     installPhase = ''
-      mkdir -p $out/bin
+      mkdir -p $out/bin $out/share/slate-notify
       cp $src $out/bin/slate-notify
       chmod +x $out/bin/slate-notify
+      cp ${../desktop/icons/read-symbolic.svg} $out/share/slate-notify/read-symbolic.svg
     '';
     meta.mainProgram = "slate-notify";
   };

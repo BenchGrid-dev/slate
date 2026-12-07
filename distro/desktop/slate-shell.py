@@ -629,7 +629,8 @@ class ShellWindow(Gtk.ApplicationWindow):
     def send_next_queued(self):
         if self.steer_text is not None:
             text, self.steer_text = self.steer_text, None
-            self.send_prompt("(You interrupted the previous task to say this; take it into account.) " + text)
+            # The agent is told how this request came; the card shows the request.
+            self.send_prompt(text, "(You interrupted the previous task to say this; take it into account.)\n\n" + text)
             return True
         if self.queue:
             row, text = self.queue[0]
@@ -638,12 +639,14 @@ class ShellWindow(Gtk.ApplicationWindow):
             return True
         return False
 
-    def send_prompt(self, text):
+    def send_prompt(self, text, sent=None):
+        """Ask Slate. `sent`: what the agent gets, where that is more than what the
+        person typed."""
         self.clear_card()
         self.query.set_text(text)
         self.query.set_visible(True)
         self.card.set_visible(True)
-        self.session.send({"op": "prompt", "text": text})
+        self.session.send({"op": "prompt", "text": sent or text})
 
     # ---- input
     def on_send(self, *_):

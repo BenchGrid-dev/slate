@@ -1,7 +1,7 @@
 # SlateOS desktop profile for sway (a conventional stacking desktop on a wlroots compositor).
 # Mod = Super.  Mod+Return terminal · Mod+Space launcher · Mod+s Slate panel · Mod+w browser · Mod+e files
 # Mod+q close · Mod+1..5 workspaces · Mod+Shift+1..5 move window · Mod+f fullscreen · Mod+Shift+e exit
-# Mod+l lock · Mod+Escape session menu (lock, log out, restart, shut down)
+# Mod+l lock · Mod+Escape session menu (lock, sleep, log out, restart, shut down)
 # Mod+Left/Right the window on that half of the screen · Mod+Up maximize · Mod+Down back to its size
 # (with SwayFX, effects.conf; plain sway moves the focus with them)
 set $mod Mod4

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Read: two check marks. For "mark as read" on a notification (slate-notify). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path d="M0.67 9.13 L4.45 12.91 L11.17 4.88 L10.03 3.92 L4.35 10.69 L1.73 8.07 Z" fill="#2e3436"/>
+  <path d="M7.50 11.56 L8.98 12.88 L15.58 4.88 L14.42 3.92 L8.82 10.72 L8.50 10.44 Z" fill="#2e3436"/>
+</svg>

@@ -7,7 +7,10 @@
 
 The desktop's notification service (org.freedesktop.Notifications). What an application
 or Slate announces appears top-right as a card: its icon or picture, who it is from,
-the text, its actions as buttons, and a button that closes it. A card leaves by itself
+the text, its actions as buttons, and a button that closes it. "Mark as read" is not
+a button under the text but two check marks beside the close button, and so is any
+action its sender offers as an icon (the hint action-icons): a card whose only action
+that is stays as low as one without. A card leaves by itself
 after a few seconds, or after the time its sender asked for (not while the pointer
 rests on it, and not at all when it asks to stay or is critical and names no time) and is then still in the notification centre, which a click
 on the clock opens: everything since login, newest first, each to be removed or all at
@@ -69,6 +72,12 @@ XML = """<node><interface name="org.freedesktop.Notifications">
 <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
 </interface></node>"""
 EXPIRED, DISMISSED, CLOSED = 1, 2, 3
+# The service's own pictures (the package sets the place; from a checkout, next to this file).
+ICONS = os.environ.get("SLATE_NOTIFY_ICONS", os.path.join(os.path.dirname(os.path.realpath(__file__)), "icons"))
+# "Mark as read": by the name the icon specification gives the action (Telegram's key),
+# or by what the button would say.
+READ_KEYS = ("mail-mark-read",)
+READ_LABELS = ("mark as read", "mark read", "标为已读", "标记为已读", "已读")
 
 CSS = """
 window.notes, window.centre { background: transparent; }
@@ -78,8 +87,8 @@ window.notes, window.centre { background: transparent; }
 .note .summary { font-size: 13.5px; font-weight: 700; }
 .note .body { font-size: 13px; }
 .note .picture { border-radius: 9px; }
-.note button.close { min-width: 22px; min-height: 22px; padding: 0; border-radius: 11px; opacity: 0.55; }
-.note:hover button.close, .note button.close:hover { opacity: 1; }
+.note button.close, .note button.act { min-width: 22px; min-height: 22px; padding: 0; border-radius: 11px; opacity: 0.55; }
+.note:hover button.close, .note button.close:hover, .note:hover button.act, .note button.act:hover { opacity: 1; }
 .note .actions button { border-radius: 8px; padding: 2px 12px; min-height: 26px; font-size: 12.5px; }
 .panel { border-radius: 18px; padding: 12px; }
 .panel .title { font-size: 15px; font-weight: 700; }
@@ -134,6 +143,8 @@ class Note:
     def __init__(self, nid, app, icon, picture, summary, body, actions, hints, timeout):
         self.id, self.app, self.icon, self.picture = nid, app, icon, picture
         self.summary, self.body, self.actions = summary, body, actions
+        # Its sender names the actions by icons (the hint action-icons).
+        self.action_icons = bool(hints.get("action-icons"))
         self.urgency = int(hints.get("urgency", 1))
         self.entry = hints.get("desktop-entry") or ""
         self.transient = bool(hints.get("transient"))
@@ -187,6 +198,20 @@ def image_path(hints_variant):
     return ""
 
 
+def action_icon(note, key, label):
+    """The icon an action is shown as beside the close button, or None: it is a button
+    under the text then. Marking as read is always two check marks; another action is
+    an icon when its sender says its key names one and the theme has it."""
+    if key in READ_KEYS or label.strip().lower() in READ_LABELS:
+        return Gio.FileIcon.new(Gio.File.new_for_path(os.path.join(ICONS, "read-symbolic.svg")))
+    if note.action_icons:
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        for name in (key + "-symbolic", key):
+            if theme.has_icon(name):
+                return Gio.ThemedIcon.new(name)
+    return None
+
+
 def card(note, on_close, on_click, on_action, when=False):
     """One notification, as it stands in the stack and in the centre."""
     box = Gtk.Box(spacing=11, css_classes=["note"] + (["critical"] if note.urgency >= 2 else []))
@@ -208,6 +233,18 @@ def card(note, on_close, on_click, on_action, when=False):
                           max_width_chars=24, css_classes=["app"]))
     if when:
         head.append(Gtk.Label(label=time.strftime("%H:%M", time.localtime(note.time)), css_classes=["when"]))
+    buttons = []
+    for key, label in note.actions:
+        if key == "default":
+            continue
+        icon = action_icon(note, key, label)
+        if icon is None:
+            buttons.append((key, label))
+            continue
+        act = Gtk.Button(child=Gtk.Image(gicon=icon, pixel_size=16), css_classes=["flat", "act"], valign=Gtk.Align.CENTER,
+                         tooltip_text=label)
+        act.connect("clicked", lambda _b, key=key: on_action(note, key))
+        head.append(act)
     close = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat", "close"], valign=Gtk.Align.CENTER,
                        tooltip_text="Close")
     close.connect("clicked", lambda *_: on_close(note))
@@ -227,7 +264,6 @@ def card(note, on_close, on_click, on_action, when=False):
         except GLib.Error:
             body.set_text(note.body)
         text.append(body)
-    buttons = [(key, label) for key, label in note.actions if key != "default"]
     if buttons:
         row = Gtk.Box(spacing=6, margin_top=6, css_classes=["actions"])
         for key, label in buttons:
@@ -395,7 +431,7 @@ class Notify(Gtk.Application):
 
     def on_call(self, _connection, _sender, _path, _interface, method, parameters, invocation):
         if method == "GetCapabilities":
-            invocation.return_value(GLib.Variant("(as)", (["body", "body-markup", "actions", "icon-static", "persistence"],)))
+            invocation.return_value(GLib.Variant("(as)", (["body", "body-markup", "actions", "action-icons", "icon-static", "persistence"],)))
         elif method == "GetServerInformation":
             invocation.return_value(GLib.Variant("(ssss)", ("slate-notify", "SlateOS", "1", "1.2")))
         elif method == "CloseNotification":
@@ -410,7 +446,7 @@ class Notify(Gtk.Application):
             timeout = parameters.get_child_value(7).get_int32()
             hints_variant = parameters.get_child_value(6)
             hints = {}
-            for key in ("urgency", "desktop-entry", "transient", "resident"):
+            for key in ("urgency", "desktop-entry", "transient", "resident", "action-icons"):
                 v = hints_variant.lookup_value(key, None)
                 if v is not None:
                     hints[key] = v.unpack()

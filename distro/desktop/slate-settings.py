@@ -1418,6 +1418,18 @@ class PowerPage(Page):
         self.bar.set_size_request(160, -1)
         self.level.add_suffix(self.bar)
         self.battery.add(self.level)
+        # The charge as a number beside the icon in the menu bar; off, the number
+        # shows there only when the battery runs low.
+        try:
+            shown = bool(json.loads(run(["slate-theme", "status"]) or "{}").get("battery_percentage"))
+        except Exception:  # noqa: BLE001
+            shown = False
+        self.percent = Adw.SwitchRow(title="Show the percentage in the menu bar",
+                                     subtitle="Beside the battery's icon. Without it the number shows only when the battery runs low.",
+                                     active=shown)
+        self.percent.connect("notify::active", lambda row, _p: run(
+            ["slate-theme", "battery-percentage", "on" if row.get_active() else "off"], timeout=20))
+        self.battery.add(self.percent)
         self.page.add(self.battery)
 
         self.mode = Adw.PreferencesGroup(title="Power Mode")
