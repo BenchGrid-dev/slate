@@ -2,6 +2,8 @@
 # Mod = Super.  Mod+Return terminal · Mod+Space launcher · Mod+s Slate panel · Mod+w browser · Mod+e files
 # Mod+q close · Mod+1..5 workspaces · Mod+Shift+1..5 move window · Mod+f fullscreen · Mod+Shift+e exit
 # Mod+l lock · Mod+Escape session menu (lock, log out, restart, shut down)
+# Mod+Left/Right the window on that half of the screen · Mod+Up maximize · Mod+Down back to its size
+# (with SwayFX, effects.conf; plain sway moves the focus with them)
 set $mod Mod4
 set $term foot
 set $menu fuzzel
@@ -52,6 +54,9 @@ focus_follows_mouse no
 # cursor from its own screen to the middle of that window on the user's screen.
 mouse_warping none
 floating_modifier $mod normal
+# No largest size for a window: the automatic one counts the title bar twice, and a
+# window as tall as the screen (on a half of it) lost height when its side was dragged.
+floating_maximum_size -1 x -1
 
 # Touchpads: a tap is a click (two fingers: the right button, as is a press with two
 # fingers), what you scroll follows your fingers, and the pad is quiet while you type.

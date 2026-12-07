@@ -81,6 +81,14 @@ window.slate-switcher { background: transparent; }
 .switch-panel { border-radius: 20px; padding: 14px 16px 10px 16px; }
 .switch-item { padding: 9px; border-radius: 15px; }
 .switch-title { font-size: 13px; font-weight: 600; margin-top: 8px; }
+/* After a window was put on one half of the screen: the others, offered for the rest. */
+window.slate-assist { background: transparent; }
+.assist-panel { margin: 6px; border-radius: 14px; padding: 18px; }
+.assist-panel flowbox { background: none; }
+.assist-card { padding: 8px 8px 6px 8px; border-radius: 12px; transition: background 120ms ease-out; }
+.assist-card picture, .assist-card .blank { border-radius: 8px; }
+.assist-card .corner { margin: 0 6px 6px 0; }
+.assist-title { font-size: 12px; font-weight: 600; margin-top: 6px; }
 """
 CSS_DARK = """
 .pill { background: rgba(32, 32, 38, 0.42); border: 1px solid rgba(255, 255, 255, 0.13);
@@ -93,6 +101,10 @@ CSS_DARK = """
 .thumb picture { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16); }
 .switch-panel { background: rgba(32, 32, 38, 0.55); border: 1px solid rgba(255, 255, 255, 0.13); color: rgba(255, 255, 255, 0.94); }
 .switch-item.chosen { background: rgba(255, 255, 255, 0.16); }
+.assist-panel { background: rgba(24, 24, 30, 0.40); border: 1px solid rgba(255, 255, 255, 0.14); color: rgba(255, 255, 255, 0.94); }
+.assist-card:hover, flowboxchild:selected .assist-card { background: rgba(255, 255, 255, 0.14); }
+.assist-card picture { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 6px 18px rgba(0, 0, 0, 0.35); }
+.assist-card .blank { background: rgba(255, 255, 255, 0.08); }
 popover.name contents { background: rgba(30, 30, 36, 0.94); color: rgba(255, 255, 255, 0.94); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10); }
 """
 CSS_LIGHT = """
@@ -108,12 +120,16 @@ CSS_LIGHT = """
 .thumb picture { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.14); }
 .switch-panel { background: rgba(255, 255, 255, 0.60); border: 1px solid rgba(0, 0, 0, 0.08); color: rgba(0, 0, 0, 0.86); }
 .switch-item.chosen { background: rgba(0, 0, 0, 0.10); }
+.assist-panel { background: rgba(255, 255, 255, 0.42); border: 1px solid rgba(0, 0, 0, 0.08); color: rgba(0, 0, 0, 0.86); }
+.assist-card:hover, flowboxchild:selected .assist-card { background: rgba(0, 0, 0, 0.08); }
+.assist-card picture { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.14), 0 6px 18px rgba(0, 0, 0, 0.18); }
+.assist-card .blank { background: rgba(0, 0, 0, 0.06); }
 popover.name contents { background: rgba(250, 250, 252, 0.97); color: rgba(0, 0, 0, 0.86); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08); }
 """
 
 
-CSS_OPAQUE_DARK = ".pill, .switch-panel { background: rgba(36, 36, 42, 0.95); }"
-CSS_OPAQUE_LIGHT = ".pill, .switch-panel { background: rgba(250, 250, 252, 0.96); }"
+CSS_OPAQUE_DARK = ".pill, .switch-panel, .assist-panel { background: rgba(36, 36, 42, 0.95); }"
+CSS_OPAQUE_LIGHT = ".pill, .switch-panel, .assist-panel { background: rgba(250, 250, 252, 0.96); }"
 
 
 def theme_state():
@@ -231,8 +247,11 @@ def run_in_session(command):
 
 # ---------------------------------------------------------------- windows and apps
 class Window:
-    def __init__(self, node, output):
+    def __init__(self, node, output, workspace=""):
         self.con = node["id"]
+        self.output, self.workspace = output, workspace
+        # The half or the quarter of the screen it was put on ("left", "top-right", …).
+        self.snap = node.get("snap") or ""
         self.app_id = node.get("app_id") or (node.get("window_properties") or {}).get("class") or ""
         self.title = node.get("name") or ""
         self.ident = node.get("foreign_toplevel_identifier") or ""
@@ -249,17 +268,19 @@ def windows():
         return []
     out = []
 
-    def walk(n, output):
+    def walk(n, output, workspace):
         if n.get("type") == "output":
             output = n.get("name", "")
+        if n.get("type") == "workspace":
+            workspace = n.get("name", "")
         if n.get("type") in ("con", "floating_con") and (n.get("app_id") or n.get("window_properties")):
-            w = Window(n, output or "")
+            w = Window(n, output or "", workspace or "")
             if w.app_id not in IGNORE_APP_IDS:
                 out.append(w)
         for c in n.get("nodes", []) + n.get("floating_nodes", []):
-            walk(c, output)
+            walk(c, output, workspace)
 
-    walk(tree, "")
+    walk(tree, "", "")
     return out
 
 
@@ -627,6 +648,124 @@ class Switcher(Gtk.ApplicationWindow):
             self.commit()
 
 
+class Assist(Gtk.ApplicationWindow):
+    """A window was put on one half of a screen (dragged to its edge, Super+Left or
+    Right): the other windows of that screen, as pictures on the other half. A click
+    on one puts it there; a click anywhere else, or Esc, leaves things as they are.
+
+    The surface covers the screen's usable area and is see-through over the window
+    that was snapped: a press there, as anywhere but on a picture, ends the offer."""
+
+    OTHER = {"left": "right", "right": "left"}
+
+    def __init__(self, app):
+        super().__init__(application=app, title="Windows for the Other Half")
+        self.add_css_class("slate-assist")
+        LayerShell.init_for_window(self)
+        LayerShell.set_namespace(self, "slate-assist")
+        LayerShell.set_layer(self, LayerShell.Layer.OVERLAY)
+        LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.EXCLUSIVE)
+        for edge in (LayerShell.Edge.TOP, LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
+            LayerShell.set_anchor(self, edge, True)
+        self.halves = Gtk.Box(homogeneous=True)
+        self.clear = Gtk.Box()
+        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["assist-panel"])
+        self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.SINGLE, activate_on_single_click=True, homogeneous=True,
+                                max_children_per_line=3, min_children_per_line=1, row_spacing=10, column_spacing=10,
+                                valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER, vexpand=True)
+        self.flow.connect("child-activated", self.on_chosen)
+        self.panel.append(self.flow)
+        self.set_child(self.halves)
+        self.snapped, self.side, self.offered = None, "", []
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.on_key)
+        self.add_controller(keys)
+        click = Gtk.GestureClick(button=0)
+        click.connect("pressed", self.on_press)
+        self.add_controller(click)
+
+    def offer(self, snapped, others, icon_for, monitor):
+        """Offer `others` for the half `snapped` (a Window) left free."""
+        self.snapped, self.side, self.offered = snapped.con, self.OTHER[snapped.snap], others
+        for child in (self.clear, self.panel):
+            if child.get_parent() is not None:
+                self.halves.remove(child)
+        for child in ((self.clear, self.panel) if self.side == "right" else (self.panel, self.clear)):
+            self.halves.append(child)
+        self.flow.remove_all()
+        for w in others:
+            self.flow.append(self.card(w, icon_for(w)))
+        if monitor is not None:
+            LayerShell.set_monitor(self, monitor)
+        self.present()
+        first = self.flow.get_child_at_index(0)
+        if first is not None:
+            self.flow.select_child(first)
+            first.grab_focus()
+
+    def card(self, window, icon):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["assist-card"])
+        overlay = Gtk.Overlay()
+        picture = Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.COVER, visible=False)
+        picture.set_size_request(208, 130)
+        blank = Gtk.Box(css_classes=["blank"])
+        blank.set_size_request(208, 130)
+        overlay.set_child(blank)
+        overlay.add_overlay(picture)
+        corner = Gtk.Image(pixel_size=32, halign=Gtk.Align.END, valign=Gtk.Align.END, css_classes=["corner"])
+        if isinstance(icon, Gio.Icon):
+            corner.set_from_gicon(icon)
+        else:
+            corner.set_from_icon_name(icon or "application-x-executable")
+        overlay.add_overlay(corner)
+        box.append(overlay)
+        box.append(Gtk.Label(label=window.title or window.app_id, css_classes=["assist-title"], ellipsize=3, max_width_chars=26))
+        # A picture of the window as it is now; until it is there, the icon alone.
+        path = os.path.join(THUMBS, f"assist-{window.con}.png")
+
+        def shoot():
+            os.makedirs(THUMBS, exist_ok=True)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            if window.ident:
+                subprocess.run(["slate-desktop", "shot", window.ident, path], capture_output=True, timeout=10)
+            return path if os.path.exists(path) else None
+
+        def show(result):
+            if isinstance(result, str) and picture.get_root() is not None:
+                picture.set_filename(result)
+                picture.set_visible(True)
+            return False
+
+        threading.Thread(target=lambda: GLib.idle_add(show, shoot()), daemon=True).start()
+        return box
+
+    def on_chosen(self, _flow, child):
+        index = child.get_index()
+        if 0 <= index < len(self.offered):
+            con = self.offered[index].con
+            self.set_visible(False)
+            swaymsg(f"[con_id={con}] snap {self.side}")
+            swaymsg(f"[con_id={con}] focus")
+
+    def on_press(self, gesture, _n, x, y):
+        # On a picture: the flow box chooses. Anywhere else, the offer is declined.
+        hit = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while hit is not None and hit is not self:
+            if isinstance(hit, Gtk.FlowBoxChild):
+                return
+            hit = hit.get_parent()
+        self.set_visible(False)
+
+    def on_key(self, _controller, key, _code, _state):
+        if key == Gdk.KEY_Escape:
+            self.set_visible(False)
+            return True
+        return False
+
+
 class DockWindow(Gtk.ApplicationWindow):
     def __init__(self, app, monitor):
         super().__init__(application=app, title="Dock")
@@ -666,6 +805,7 @@ class Dock(Gtk.Application):
         self.trash_is_full = False
         self.pending = 0
         self.switcher = None
+        self.assist = None
         for name, by in (("switch-next", 1), ("switch-prev", -1)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _a, _p, by=by: self.switch(by))
@@ -700,6 +840,7 @@ class Dock(Gtk.Application):
         # The switcher's window, made now: making it at the first Alt+Tab took half a
         # second, in which the second Tab was still on its way when Alt came up.
         self.switcher = Switcher(self)
+        self.assist = Assist(self)
 
     def apply_theme(self):
         dark = theme_is_dark()
@@ -751,8 +892,10 @@ class Dock(Gtk.Application):
         """Refresh on every window event; reconnect if sway restarts."""
         while True:
             try:
-                for _event in sway_events(["window", "workspace"]):
+                for event in sway_events(["window", "workspace"]):
                     GLib.idle_add(self.refresh_soon)
+                    if event.get("change") == "snap":
+                        GLib.idle_add(self.snapped, (event.get("container") or {}).get("id"))
             except Exception:  # noqa: BLE001
                 pass
             threading.Event().wait(2)
@@ -762,6 +905,35 @@ class Dock(Gtk.Application):
         if not self.pending:
             self.pending = GLib.timeout_add(25, lambda: (setattr(self, "pending", 0), self.refresh(), False)[2])
         return False
+
+    def snapped(self, con):
+        """A window was put on a half or a quarter of its screen. On a half, with the
+        other half free and other windows on that screen: offer them for it."""
+        if self.assist is None or self.apps is None:
+            return False
+        wins = windows()
+        mine = next((w for w in wins if w.con == con), None)
+        if mine is None or mine.snap not in Assist.OTHER or mine.background or mine.minimized:
+            return False
+        other = Assist.OTHER[mine.snap]
+        here = [w for w in wins if w.workspace == mine.workspace and w.con != con and not w.minimized]
+        # Something is on the other half already (or on one of its quarters).
+        if any(w.snap == other or w.snap.endswith("-" + other) for w in here):
+            self.assist.set_visible(False)
+            return False
+        order = {c: i for i, c in enumerate(self.recent)}
+        here.sort(key=lambda w: order.get(w.con, len(order)))
+        if not here:
+            return False
+        monitors = Gdk.Display.get_default().get_monitors()
+        monitor = next((m for m in (monitors.get_item(i) for i in range(monitors.get_n_items()))
+                        if m.get_connector() == mine.output), None)
+        self.assist.offer(mine, here[:9], self.icon_for, monitor)
+        return False
+
+    def icon_for(self, w):
+        info = self.apps.by_id.get(self.apps.entry_for(w.app_id) or "")
+        return info.get_icon() if info else w.app_id
 
     def used(self, con):
         if con is not None and (not self.recent or self.recent[0] != con):
@@ -787,11 +959,7 @@ class Dock(Gtk.Application):
         if not wins:
             return
 
-        def icon_for(w):
-            info = self.apps.by_id.get(self.apps.entry_for(w.app_id) or "")
-            return info.get_icon() if info else w.app_id
-
-        self.switcher.open(wins, icon_for)
+        self.switcher.open(wins, self.icon_for)
         if by < 0:
             self.switcher.choose(len(wins) - 1)
 
@@ -840,6 +1008,12 @@ class Dock(Gtk.Application):
         if self.apps is None:
             return False
         wins = windows()
+        # The offer for a half stands while the window that was snapped is still on
+        # the other one.
+        if self.assist is not None and self.assist.get_visible():
+            held = next((w for w in wins if w.con == self.assist.snapped), None)
+            if held is None or Assist.OTHER.get(held.snap) != self.assist.side or held.minimized:
+                self.assist.set_visible(False)
         # Which window the person is using, for the switcher's order. From the tree
         # (the default seat's focus), not from sway's focus events: those also come for
         # the agent's seat and while a layer surface passes the keyboard around.
@@ -860,8 +1034,9 @@ class Dock(Gtk.Application):
         # Pictures of windows that are no longer minimized (or no longer there) go.
         keep = {f"{w.con}.png" for w in minimized}
         try:
+            offering = self.assist is not None and self.assist.get_visible()
             for name in os.listdir(THUMBS):
-                if name not in keep:
+                if name not in keep and not (offering and name.startswith("assist-")):
                     os.remove(os.path.join(THUMBS, name))
         except OSError:
             pass

@@ -1,0 +1,749 @@
+diff --git a/include/sway/commands.h b/include/sway/commands.h
+index 0e019fc..282fe07 100644
+--- a/include/sway/commands.h
++++ b/include/sway/commands.h
+@@ -204,6 +204,7 @@ sway_cmd cmd_show_marks;
+ sway_cmd cmd_smart_borders;
+ sway_cmd cmd_smart_corner_radius;
+ sway_cmd cmd_smart_gaps;
++sway_cmd cmd_snap;
+ sway_cmd cmd_split;
+ sway_cmd cmd_splith;
+ sway_cmd cmd_splitt;
+diff --git a/include/sway/tree/container.h b/include/sway/tree/container.h
+index 4b9446a..d2aad9c 100644
+--- a/include/sway/tree/container.h
++++ b/include/sway/tree/container.h
+@@ -12,6 +12,26 @@
+ struct sway_view;
+ struct sway_seat;
+ struct sway_titlebar_buttons;
++struct sway_workspace;
++
++// The part of its workspace's usable area a floating view was put on: by dropping
++// it at a screen edge, or by the snap command.
++enum sway_container_snap {
++	SNAP_NONE,
++	SNAP_LEFT,
++	SNAP_RIGHT,
++	SNAP_TOP_LEFT,
++	SNAP_TOP_RIGHT,
++	SNAP_BOTTOM_LEFT,
++	SNAP_BOTTOM_RIGHT,
++	// A place to drop a view, not a state: it maximizes
++	SNAP_MAXIMIZE,
++};
++
++// The margin around a floating view in which a press resizes it, and how far
++// from a corner along an edge still counts as the corner
++#define CONTAINER_GRAB_MARGIN 8
++#define CONTAINER_GRAB_CORNER 24
+ 
+ enum sway_container_layout {
+ 	L_NONE,
+@@ -129,6 +149,12 @@ struct sway_container {
+ 	// it had before (in layout coordinates, including borders).
+ 	bool maximized;
+ 	struct wlr_box maximize_saved;
++	// Where a floating view is snapped to. maximize_saved is the geometry it had
++	// before it was snapped or maximized, whichever came first.
++	enum sway_container_snap snap;
++	// An invisible frame around a floating view: a press on it resizes the view
++	// (its border is one pixel)
++	struct wlr_scene_rect *grab;
+ 
+ 	// Used when the view changes to CSD unexpectedly. This will be a non-B_CSD
+ 	// border which we use to restore when the view returns to SSD.
+@@ -260,6 +286,31 @@ void container_clear_maximized(struct sway_container *con);
+  */
+ void container_minimize(struct sway_container *con);
+ 
++/**
++ * The part of a workspace's usable area a snap stands for. False for SNAP_NONE.
++ */
++bool container_snap_box(struct sway_workspace *ws, enum sway_container_snap snap,
++		struct wlr_box *box);
++
++/**
++ * Put a floating view on a half or a quarter of a workspace's usable area (its
++ * own when ws is NULL), maximize it there (SNAP_MAXIMIZE), or give it back the
++ * geometry it had before it was snapped or maximized (SNAP_NONE).
++ */
++void container_set_snap(struct sway_container *con, enum sway_container_snap snap,
++		struct sway_workspace *ws);
++
++/**
++ * "left", "top-right", ...; NULL for a view that is not snapped.
++ */
++const char *container_snap_name(enum sway_container_snap snap);
++
++/**
++ * Set a floating view's geometry (layout coordinates, including borders).
++ */
++void container_floating_set_box(struct sway_container *con,
++		const struct wlr_box *box);
++
+ void floating_calculate_constraints(int *min_width, int *max_width,
+ 		int *min_height, int *max_height);
+ 
+diff --git a/sway/commands.c b/sway/commands.c
+index 9e9adef..e47699b 100644
+--- a/sway/commands.c
++++ b/sway/commands.c
+@@ -155,6 +155,7 @@ static const struct cmd_handler command_handlers[] = {
+ 	{ "resize", cmd_resize },
+ 	{ "scratchpad", cmd_scratchpad },
+ 	{ "shortcuts_inhibitor", cmd_shortcuts_inhibitor },
++	{ "snap", cmd_snap },
+ 	{ "split", cmd_split },
+ 	{ "splith", cmd_splith },
+ 	{ "splitt", cmd_splitt },
+diff --git a/sway/commands/snap.c b/sway/commands/snap.c
+new file mode 100644
+index 0000000..5eccfa1
+--- /dev/null
++++ b/sway/commands/snap.c
+@@ -0,0 +1,54 @@
++#include <strings.h>
++#include "sway/commands.h"
++#include "sway/ipc-server.h"
++#include "sway/tree/container.h"
++#include "sway/tree/root.h"
++
++// snap left|right|top-left|top-right|bottom-left|bottom-right|maximize|none
++//
++// Puts a floating window on a half or a quarter of its workspace's usable area,
++// maximizes it, or gives it back the geometry it had before: what dropping it
++// at a screen edge does, for a key or another program.
++struct cmd_results *cmd_snap(int argc, char **argv) {
++	struct cmd_results *error;
++	if ((error = checkarg(argc, "snap", EXPECTED_EQUAL_TO, 1))) {
++		return error;
++	}
++	if (!root->outputs->length) {
++		return cmd_results_new(CMD_FAILURE,
++			"Can't run this command while there's no outputs connected.");
++	}
++	static const enum sway_container_snap snaps[] = {
++		SNAP_LEFT, SNAP_RIGHT, SNAP_TOP_LEFT, SNAP_TOP_RIGHT,
++		SNAP_BOTTOM_LEFT, SNAP_BOTTOM_RIGHT, SNAP_MAXIMIZE,
++	};
++	enum sway_container_snap snap = SNAP_NONE;
++	bool known = strcasecmp(argv[0], "none") == 0;
++	for (size_t i = 0; !known && i < sizeof(snaps) / sizeof(snaps[0]); i++) {
++		if (strcasecmp(argv[0], container_snap_name(snaps[i])) == 0) {
++			snap = snaps[i];
++			known = true;
++		}
++	}
++	if (!known) {
++		return cmd_results_new(CMD_INVALID, "Expected 'snap "
++			"<left|right|top-left|top-right|bottom-left|bottom-right|maximize|none>'");
++	}
++
++	struct sway_container *con = config->handler_context.container;
++	if (!con) {
++		return cmd_results_new(CMD_FAILURE, "No window to snap");
++	}
++	con = container_toplevel_ancestor(con);
++	if (!con->view || !container_is_floating(con) ||
++			container_is_scratchpad_hidden(con)) {
++		return cmd_results_new(CMD_FAILURE,
++			"Only a floating window that is on a workspace is snapped");
++	}
++	container_set_snap(con, snap, NULL);
++	// A half or a quarter: the desktop may offer the other windows for the rest
++	if (con->snap != SNAP_NONE) {
++		ipc_event_window(con, "snap");
++	}
++	return cmd_results_new(CMD_SUCCESS, NULL);
++}
+diff --git a/sway/desktop/transaction.c b/sway/desktop/transaction.c
+index 3a37b40..515f299 100644
+--- a/sway/desktop/transaction.c
++++ b/sway/desktop/transaction.c
+@@ -568,6 +568,25 @@ static void _arrange_container(struct sway_container *con,
+ 				!has_corner_radius ? 0 : corner_radius);
+ 	}
+ 
++	if (con->grab) {
++		// A floating view is resized from a margin around it: its border is too
++		// thin to take hold of. Only where a press on the border resizes at all
++		// (find_edge), or the margin would count as the title bar.
++		bool grab = !con->current.parent && con->current.workspace &&
++			list_find(con->current.workspace->floating, con) != -1 &&
++			(con->current.border == B_NORMAL || con->current.border == B_PIXEL) &&
++			con->current.border_thickness > 0 &&
++			con->current.fullscreen_mode == FULLSCREEN_NONE;
++		wlr_scene_node_set_enabled(&con->grab->node, grab);
++		if (grab) {
++			wlr_scene_node_set_position(&con->grab->node,
++				-CONTAINER_GRAB_MARGIN, -CONTAINER_GRAB_MARGIN);
++			wlr_scene_rect_set_size(con->grab,
++				width + 2 * CONTAINER_GRAB_MARGIN,
++				height + 2 * CONTAINER_GRAB_MARGIN);
++		}
++	}
++
+ 	if (con->view) {
+ 		wlr_scene_node_coords(&con->scene_tree->node,
+ 			&con->animation_state.current_global_x,
+diff --git a/sway/input/seatop_default.c b/sway/input/seatop_default.c
+index 32d101b..766e909 100644
+--- a/sway/input/seatop_default.c
++++ b/sway/input/seatop_default.c
+@@ -219,6 +219,27 @@ static enum wlr_edges find_edge(struct sway_container *cont,
+ 		edge |= WLR_EDGE_BOTTOM;
+ 	}
+ 
++	// A floating view is taken hold of in the margin around it, and the ends of
++	// each side are its corners
++	if (edge && container_is_floating(cont)) {
++		double x = cursor->cursor->x - cont->pending.x;
++		double y = cursor->cursor->y - cont->pending.y;
++		if (edge & (WLR_EDGE_LEFT | WLR_EDGE_RIGHT)) {
++			if (y < CONTAINER_GRAB_CORNER) {
++				edge |= WLR_EDGE_TOP;
++			} else if (y >= cont->pending.height - CONTAINER_GRAB_CORNER) {
++				edge |= WLR_EDGE_BOTTOM;
++			}
++		}
++		if (edge & (WLR_EDGE_TOP | WLR_EDGE_BOTTOM)) {
++			if (x < CONTAINER_GRAB_CORNER) {
++				edge |= WLR_EDGE_LEFT;
++			} else if (x >= cont->pending.width - CONTAINER_GRAB_CORNER) {
++				edge |= WLR_EDGE_RIGHT;
++			}
++		}
++	}
++
+ 	return edge;
+ }
+ 
+@@ -586,7 +607,9 @@ static void handle_button(struct sway_seat *seat, uint32_t time_msec,
+ 			(mod_move_btn_pressed || titlebar_left_btn_pressed)) {
+ 		struct sway_container *floater = container_toplevel_ancestor(cont);
+ 		if (titlebar_left_btn_pressed && container_has_titlebar_buttons(floater)) {
+-			if (titlebar_click.seat == seat && titlebar_click.con == floater->node.id &&
++			// A press without a time is not a person's (`seat <seat> cursor press`)
++			if (time_msec && titlebar_click.seat == seat &&
++					titlebar_click.con == floater->node.id &&
+ 					time_msec - titlebar_click.msec < TITLEBAR_DOUBLE_CLICK_MSEC) {
+ 				titlebar_click.con = 0;
+ 				container_set_maximized(floater, !floater->maximized);
+diff --git a/sway/input/seatop_move_floating.c b/sway/input/seatop_move_floating.c
+index c90af26..15a4d95 100644
+--- a/sway/input/seatop_move_floating.c
++++ b/sway/input/seatop_move_floating.c
+@@ -1,22 +1,156 @@
++#include <math.h>
++#include <scenefx/types/wlr_scene.h>
+ #include <wlr/types/wlr_cursor.h>
++#include <wlr/types/wlr_output_layout.h>
+ #include "sway/desktop/transaction.h"
+ #include "sway/input/cursor.h"
+ #include "sway/input/seat.h"
++#include "sway/ipc-server.h"
++#include "sway/output.h"
++#include "sway/tree/root.h"
++#include "sway/tree/workspace.h"
++
++// How far the cursor goes before a maximized or snapped window leaves its place:
++// a click or a double click on its title bar is not a move
++#define UNSNAP_DISTANCE 12
++// How near a screen's left or right edge a window is dropped onto that half, and
++// the share of the height, at the top and at the bottom, where it is a quarter
++#define SNAP_EDGE 8
++#define SNAP_CORNER 0.12
++// The preview of where a window would land: inside that place by this much
++#define PREVIEW_INSET 6
++#define PREVIEW_RING 2
+ 
+ struct seatop_move_floating_event {
+ 	struct sway_container *con;
+ 	double dx, dy; // cursor offset in container
++	double press_x, press_y; // where the cursor was when the move began
++	double seen_x, seen_y; // where the cursor was when it was last followed
++	// Maximized or snapped, and the cursor has not gone far enough to take it away
++	bool held;
++	// Where the window was, as an ordinary one, before this move: what it goes
++	// back to after it was dropped on a part of the screen
++	struct wlr_box origin;
++	// Where the window lands if it is let go of now, and a picture of that place
++	enum sway_container_snap snap;
++	struct sway_workspace *snap_workspace;
++	struct wlr_scene_tree *preview;
++	struct wlr_scene_rect *preview_fill, *preview_ring;
+ };
+ 
++static void preview_hide(struct seatop_move_floating_event *e) {
++	if (e->preview) {
++		wlr_scene_node_destroy(&e->preview->node);
++		e->preview = NULL;
++		e->preview_fill = e->preview_ring = NULL;
++	}
++}
++
++static void preview_show(struct seatop_move_floating_event *e,
++		const struct wlr_box *place) {
++	if (!e->preview) {
++		// Among the floating windows, so that it can lie under the moved one
++		e->preview = wlr_scene_tree_create(root->layers.floating);
++		if (!e->preview) {
++			return;
++		}
++		// Premultiplied: a light veil, and a brighter line around it
++		e->preview_fill = wlr_scene_rect_create(e->preview, 0, 0,
++			(float[4]){0.13f, 0.13f, 0.13f, 0.13f});
++		e->preview_ring = wlr_scene_rect_create(e->preview, 0, 0,
++			(float[4]){0.5f, 0.5f, 0.5f, 0.5f});
++		if (!e->preview_fill || !e->preview_ring) {
++			preview_hide(e);
++			return;
++		}
++		e->preview_fill->accepts_input = false;
++		e->preview_ring->accepts_input = false;
++	}
++	int width = place->width - 2 * PREVIEW_INSET;
++	int height = place->height - 2 * PREVIEW_INSET;
++	if (width <= 2 * PREVIEW_RING || height <= 2 * PREVIEW_RING) {
++		preview_hide(e);
++		return;
++	}
++	int radius = config->corner_radius;
++	wlr_scene_node_set_position(&e->preview->node,
++		place->x + PREVIEW_INSET, place->y + PREVIEW_INSET);
++	wlr_scene_rect_set_size(e->preview_fill, width, height);
++	wlr_scene_rect_set_corner_radius(e->preview_fill, radius);
++	wlr_scene_rect_set_size(e->preview_ring, width, height);
++	wlr_scene_rect_set_corner_radius(e->preview_ring, radius);
++	wlr_scene_rect_set_clipped_region(e->preview_ring, (struct clipped_region){
++		.corners = corner_radii_all(MAX(0, radius - PREVIEW_RING)),
++		.area = {
++			.x = PREVIEW_RING,
++			.y = PREVIEW_RING,
++			.width = width - 2 * PREVIEW_RING,
++			.height = height - 2 * PREVIEW_RING,
++		},
++	});
++	if (e->preview->node.parent == e->con->scene_tree->node.parent) {
++		wlr_scene_node_place_below(&e->preview->node, &e->con->scene_tree->node);
++	}
++}
++
++/**
++ * Where a window held at the cursor would be put: on the half of the screen whose
++ * left or right edge the cursor is at (a quarter near that edge's ends), or over
++ * the whole usable area when the cursor is at its top.
++ */
++static enum sway_container_snap snap_at(struct sway_cursor *cursor,
++		struct sway_workspace **workspace) {
++	double x = cursor->cursor->x, y = cursor->cursor->y;
++	struct wlr_output *wlr_output =
++		wlr_output_layout_output_at(root->output_layout, x, y);
++	struct sway_output *output = wlr_output ? wlr_output->data : NULL;
++	struct sway_workspace *ws = output ? output_get_active_workspace(output) : NULL;
++	if (!ws || ws->fullscreen) {
++		return SNAP_NONE;
++	}
++	*workspace = ws;
++	struct wlr_box screen;
++	output_get_box(output, &screen);
++	bool left = x < screen.x + SNAP_EDGE;
++	bool right = x >= screen.x + screen.width - SNAP_EDGE;
++	if (left || right) {
++		if (y < ws->y + ws->height * SNAP_CORNER) {
++			return left ? SNAP_TOP_LEFT : SNAP_TOP_RIGHT;
++		}
++		if (y >= ws->y + ws->height * (1 - SNAP_CORNER)) {
++			return left ? SNAP_BOTTOM_LEFT : SNAP_BOTTOM_RIGHT;
++		}
++		return left ? SNAP_LEFT : SNAP_RIGHT;
++	}
++	// At the top of the usable area: on the bar above it, or at the screen's edge
++	return y < ws->y + 2 ? SNAP_MAXIMIZE : SNAP_NONE;
++}
++
+ static void finalize_move(struct sway_seat *seat) {
+ 	struct seatop_move_floating_event *e = seat->seatop_data;
++	struct sway_container *con = e->con;
+ 
+-	// We "move" the container to its own location
+-	// so it discovers its output again.
+-	container_floating_move_to(e->con, e->con->pending.x, e->con->pending.y);
+-	transaction_commit_dirty();
++	preview_hide(e);
++	if (e->snap != SNAP_NONE && !e->held && con->view) {
++		// No longer held: it goes to its place as a window that is arranged does
++		con->animation_state.seat_is_moving_float = false;
++		container_set_snap(con, e->snap, e->snap_workspace);
++		// Not where the cursor carried it to on its way to the edge
++		if (!wlr_box_empty(&e->origin)) {
++			con->maximize_saved = e->origin;
++		}
++		transaction_commit_dirty();
++		if (con->snap != SNAP_NONE) {
++			ipc_event_window(con, "snap");
++		}
++	} else {
++		// We "move" the container to its own location
++		// so it discovers its output again.
++		container_floating_move_to(con, con->pending.x, con->pending.y);
++		transaction_commit_dirty();
+ 
+-	e->con->animation_state.seat_is_moving_float = false;
++		con->animation_state.seat_is_moving_float = false;
++	}
+ 
+ 	seatop_begin_default(seat);
+ }
+@@ -36,15 +170,58 @@ static void handle_tablet_tool_tip(struct sway_seat *seat,
+ 		finalize_move(seat);
+ 	}
+ }
++
++/**
++ * Pulled away by its title bar, a maximized or snapped window is an ordinary one
++ * again, with the size it had before. It stays under the cursor as it was held:
++ * the same share of the title bar to the cursor's left.
++ */
++static void take_away(struct seatop_move_floating_event *e) {
++	struct sway_container *con = e->con;
++	struct wlr_box before = con->maximize_saved;
++	double share = con->pending.width > 0 ? e->dx / con->pending.width : 0.5;
++	container_clear_maximized(con);
++	if (wlr_box_empty(&before) || !con->view) {
++		return;
++	}
++	struct wlr_box box = {
++		.x = con->pending.x,
++		.y = con->pending.y,
++		.width = before.width,
++		.height = before.height,
++	};
++	container_floating_set_box(con, &box);
++	e->dx = share * before.width;
++	e->dy = MIN(e->dy, before.height - 1);
++}
++
+ static void handle_pointer_motion(struct sway_seat *seat, uint32_t time_msec) {
+ 	struct seatop_move_floating_event *e = seat->seatop_data;
+ 	struct wlr_cursor *cursor = seat->cursor->cursor;
++	e->seen_x = cursor->x;
++	e->seen_y = cursor->y;
++
++	if (e->held) {
++		if (fabs(cursor->x - e->press_x) + fabs(cursor->y - e->press_y) < UNSNAP_DISTANCE) {
++			return;
++		}
++		e->held = false;
++		take_away(e);
++	}
+ 
+ 	e->con->animation_state.seat_is_moving_float = true;
+ 
+-	// Dragged away, a maximized window is an ordinary one again
+-	container_clear_maximized(e->con);
+ 	container_floating_move_to(e->con, cursor->x - e->dx, cursor->y - e->dy);
++
++	struct sway_workspace *ws = NULL;
++	e->snap = e->con->view ? snap_at(seat->cursor, &ws) : SNAP_NONE;
++	e->snap_workspace = ws;
++	struct wlr_box place;
++	if (e->snap != SNAP_NONE && container_snap_box(ws, e->snap, &place)) {
++		preview_show(e, &place);
++	} else {
++		preview_hide(e);
++	}
+ 	transaction_commit_dirty();
+ }
+ 
+@@ -55,11 +232,29 @@ static void handle_unref(struct sway_seat *seat, struct sway_container *con) {
+ 	}
+ }
+ 
++static void handle_rebase(struct sway_seat *seat, uint32_t time_msec) {
++	// The cursor was put somewhere without a motion event (`seat <seat> cursor
++	// move`): the window goes with it. The rebases that follow our own arranging
++	// find the cursor where it was last followed.
++	struct seatop_move_floating_event *e = seat->seatop_data;
++	struct wlr_cursor *cursor = seat->cursor->cursor;
++	if (cursor->x != e->seen_x || cursor->y != e->seen_y) {
++		handle_pointer_motion(seat, time_msec);
++	}
++}
++
++static void handle_end(struct sway_seat *seat) {
++	// However the move ends, its preview goes with it
++	preview_hide(seat->seatop_data);
++}
++
+ static const struct sway_seatop_impl seatop_impl = {
+ 	.button = handle_button,
+ 	.pointer_motion = handle_pointer_motion,
+ 	.tablet_tool_tip = handle_tablet_tool_tip,
++	.rebase = handle_rebase,
+ 	.unref = handle_unref,
++	.end = handle_end,
+ };
+ 
+ void seatop_begin_move_floating(struct sway_seat *seat,
+@@ -75,8 +270,18 @@ void seatop_begin_move_floating(struct sway_seat *seat,
+ 	e->con = con;
+ 	e->dx = cursor->cursor->x - con->pending.x;
+ 	e->dy = cursor->cursor->y - con->pending.y;
++	e->press_x = e->seen_x = cursor->cursor->x;
++	e->press_y = e->seen_y = cursor->cursor->y;
++	e->held = con->maximized || con->snap != SNAP_NONE;
++	e->origin = e->held ? con->maximize_saved : (struct wlr_box){
++		.x = con->pending.x,
++		.y = con->pending.y,
++		.width = con->pending.width,
++		.height = con->pending.height,
++	};
+ 
+-	con->animation_state.seat_is_moving_float = true;
++	// A window that keeps its place for now is not being moved yet
++	con->animation_state.seat_is_moving_float = !e->held;
+ 
+ 	seat->seatop_impl = &seatop_impl;
+ 	seat->seatop_data = e;
+diff --git a/sway/input/seatop_resize_floating.c b/sway/input/seatop_resize_floating.c
+index 7727d2a..61c5faa 100644
+--- a/sway/input/seatop_resize_floating.c
++++ b/sway/input/seatop_resize_floating.c
+@@ -16,6 +16,7 @@ struct seatop_resize_floating_event {
+ 	double ref_lx, ref_ly;         // cursor's x/y at start of op
+ 	double ref_width, ref_height;  // container's size at start of op
+ 	double ref_con_lx, ref_con_ly; // container's x/y at start of op
++	double seen_lx, seen_ly;       // cursor's x/y when it was last followed
+ };
+ 
+ static void handle_button(struct sway_seat *seat, uint32_t time_msec,
+@@ -34,6 +35,8 @@ static void handle_button(struct sway_seat *seat, uint32_t time_msec,
+ 
+ static void handle_pointer_motion(struct sway_seat *seat, uint32_t time_msec) {
+ 	struct seatop_resize_floating_event *e = seat->seatop_data;
++	e->seen_lx = seat->cursor->cursor->x;
++	e->seen_ly = seat->cursor->cursor->y;
+ 	struct sway_container *con = e->con;
+ 	enum wlr_edges edge = e->edge;
+ 	struct sway_cursor *cursor = seat->cursor;
+@@ -152,9 +155,20 @@ static void handle_unref(struct sway_seat *seat, struct sway_container *con) {
+ 	}
+ }
+ 
++static void handle_rebase(struct sway_seat *seat, uint32_t time_msec) {
++	// The cursor was put somewhere without a motion event (`seat <seat> cursor
++	// move`): the edge goes with it. The rebases that follow our own arranging
++	// find the cursor where it was last followed.
++	struct seatop_resize_floating_event *e = seat->seatop_data;
++	if (seat->cursor->cursor->x != e->seen_lx || seat->cursor->cursor->y != e->seen_ly) {
++		handle_pointer_motion(seat, time_msec);
++	}
++}
++
+ static const struct sway_seatop_impl seatop_impl = {
+ 	.button = handle_button,
+ 	.pointer_motion = handle_pointer_motion,
++	.rebase = handle_rebase,
+ 	.unref = handle_unref,
+ };
+ 
+@@ -175,6 +189,8 @@ void seatop_begin_resize_floating(struct sway_seat *seat,
+ 
+ 	e->edge = edge == WLR_EDGE_NONE ? WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT : edge;
+ 	e->ref_lx = seat->cursor->cursor->x;
++	e->seen_lx = seat->cursor->cursor->x;
++	e->seen_ly = seat->cursor->cursor->y;
+ 	e->ref_ly = seat->cursor->cursor->y;
+ 	e->ref_con_lx = con->pending.x;
+ 	e->ref_con_ly = con->pending.y;
+diff --git a/sway/ipc-json.c b/sway/ipc-json.c
+index 60d0fb5..69b0e9a 100644
+--- a/sway/ipc-json.c
++++ b/sway/ipc-json.c
+@@ -820,6 +820,8 @@ static void ipc_json_describe_container(struct sway_container *c, json_object *o
+ 			json_object_new_int(c->pending.fullscreen_mode));
+ 
+ 	json_object_object_add(object, "maximized", json_object_new_boolean(c->maximized));
++	const char *snap = container_snap_name(c->snap);
++	json_object_object_add(object, "snap", snap ? json_object_new_string(snap) : NULL);
+ 
+ 	// sway doesn't track if window was resized in scratchpad, so we can't use "changed"
+ 	json_object_object_add(object, "scratchpad_state",
+diff --git a/sway/meson.build b/sway/meson.build
+index 7531487..8ef278c 100644
+--- a/sway/meson.build
++++ b/sway/meson.build
+@@ -133,6 +133,7 @@ sway_sources = files(
+ 	'commands/smart_borders.c',
+ 	'commands/smart_corner_radius.c',
+ 	'commands/smart_gaps.c',
++	'commands/snap.c',
+ 	'commands/split.c',
+ 	'commands/sticky.c',
+ 	'commands/swaybg_command.c',
+diff --git a/sway/tree/container.c b/sway/tree/container.c
+index ad0e2f0..8c9f2fa 100644
+--- a/sway/tree/container.c
++++ b/sway/tree/container.c
+@@ -103,6 +103,15 @@ struct sway_container *container_create(struct sway_view *view) {
+ 		c->dim_rect = alloc_rect_node(c->border.tree, &failed);
+ 		// Disable rect input
+ 		c->dim_rect->accepts_input = false;
++
++		// Under everything else of the container, and larger than it once it
++		// floats (see _arrange_container): what is hit around the view
++		c->grab = alloc_rect_node(c->scene_tree, &failed);
++		if (c->grab) {
++			wlr_scene_rect_set_color(c->grab, (float[4]){0.f, 0.f, 0.f, 0.f});
++			wlr_scene_node_lower_to_bottom(&c->grab->node);
++			wlr_scene_node_set_enabled(&c->grab->node, false);
++		}
+ 	}
+ 
+ 	if (!failed && !scene_descriptor_assign(&c->scene_tree->node,
+@@ -960,7 +969,7 @@ static void view_send_maximized(struct sway_view *view, bool maximized) {
+ 	}
+ }
+ 
+-static void container_floating_set_box(struct sway_container *con,
++void container_floating_set_box(struct sway_container *con,
+ 		const struct wlr_box *box) {
+ 	con->pending.x = box->x;
+ 	con->pending.y = box->y;
+@@ -978,18 +987,22 @@ void container_set_maximized(struct sway_container *con, bool enable) {
+ 	if (enable != con->maximized) {
+ 		struct sway_workspace *ws = con->pending.workspace;
+ 		if (enable) {
+-			con->maximize_saved = (struct wlr_box){
+-				.x = con->pending.x,
+-				.y = con->pending.y,
+-				.width = con->pending.width,
+-				.height = con->pending.height,
+-			};
++			// A snapped view keeps the geometry saved when it was snapped
++			if (con->snap == SNAP_NONE) {
++				con->maximize_saved = (struct wlr_box){
++					.x = con->pending.x,
++					.y = con->pending.y,
++					.width = con->pending.width,
++					.height = con->pending.height,
++				};
++			}
+ 			struct wlr_box box = { .x = ws->x, .y = ws->y,
+ 				.width = ws->width, .height = ws->height };
+ 			container_floating_set_box(con, &box);
+ 		} else if (!wlr_box_empty(&con->maximize_saved)) {
+ 			container_floating_set_box(con, &con->maximize_saved);
+ 		}
++		con->snap = SNAP_NONE;
+ 		con->maximized = enable;
+ 		container_raise_floating(con);
+ 	}
+@@ -998,6 +1011,7 @@ void container_set_maximized(struct sway_container *con, bool enable) {
+ }
+ 
+ void container_clear_maximized(struct sway_container *con) {
++	con->snap = SNAP_NONE;
+ 	if (!con->maximized) {
+ 		return;
+ 	}
+@@ -1008,6 +1022,96 @@ void container_clear_maximized(struct sway_container *con) {
+ 	node_set_dirty(&con->node);
+ }
+ 
++const char *container_snap_name(enum sway_container_snap snap) {
++	switch (snap) {
++	case SNAP_LEFT:
++		return "left";
++	case SNAP_RIGHT:
++		return "right";
++	case SNAP_TOP_LEFT:
++		return "top-left";
++	case SNAP_TOP_RIGHT:
++		return "top-right";
++	case SNAP_BOTTOM_LEFT:
++		return "bottom-left";
++	case SNAP_BOTTOM_RIGHT:
++		return "bottom-right";
++	case SNAP_MAXIMIZE:
++		return "maximize";
++	case SNAP_NONE:
++		break;
++	}
++	return NULL;
++}
++
++bool container_snap_box(struct sway_workspace *ws, enum sway_container_snap snap,
++		struct wlr_box *box) {
++	if (!ws || snap == SNAP_NONE) {
++		return false;
++	}
++	bool right = snap == SNAP_RIGHT || snap == SNAP_TOP_RIGHT ||
++		snap == SNAP_BOTTOM_RIGHT;
++	bool bottom = snap == SNAP_BOTTOM_LEFT || snap == SNAP_BOTTOM_RIGHT;
++	bool whole_height = snap == SNAP_LEFT || snap == SNAP_RIGHT ||
++		snap == SNAP_MAXIMIZE;
++	int half_width = ws->width / 2;
++	int half_height = ws->height / 2;
++	*box = (struct wlr_box){
++		.x = ws->x + (right ? half_width : 0),
++		.y = ws->y + (bottom ? half_height : 0),
++		.width = snap == SNAP_MAXIMIZE ? ws->width :
++			(right ? ws->width - half_width : half_width),
++		.height = whole_height ? ws->height :
++			(bottom ? ws->height - half_height : half_height),
++	};
++	return true;
++}
++
++void container_set_snap(struct sway_container *con, enum sway_container_snap snap,
++		struct sway_workspace *ws) {
++	if (!con->view || !container_is_floating(con) || !con->pending.workspace ||
++			con->pending.fullscreen_mode != FULLSCREEN_NONE) {
++		return;
++	}
++	if (snap == SNAP_NONE) {
++		if (con->maximized) {
++			container_set_maximized(con, false);
++		} else if (con->snap != SNAP_NONE) {
++			con->snap = SNAP_NONE;
++			if (!wlr_box_empty(&con->maximize_saved)) {
++				container_floating_set_box(con, &con->maximize_saved);
++			}
++			node_set_dirty(&con->node);
++		}
++		return;
++	}
++	if (!ws) {
++		ws = con->pending.workspace;
++	}
++	struct wlr_box box;
++	container_snap_box(ws, snap, &box);
++	if (!con->maximized && con->snap == SNAP_NONE) {
++		con->maximize_saved = (struct wlr_box){
++			.x = con->pending.x,
++			.y = con->pending.y,
++			.width = con->pending.width,
++			.height = con->pending.height,
++		};
++	}
++	// Its place first, then the workspace that place is on: a view dropped at
++	// the edge of another screen moves there
++	container_floating_set_box(con, &box);
++	container_floating_move_to(con, box.x, box.y);
++	bool maximize = snap == SNAP_MAXIMIZE;
++	con->snap = maximize ? SNAP_NONE : snap;
++	if (con->maximized != maximize) {
++		con->maximized = maximize;
++		view_send_maximized(con->view, maximize);
++	}
++	container_raise_floating(con);
++	node_set_dirty(&con->node);
++}
++
+ void container_minimize(struct sway_container *con) {
+ 	if (!con->pending.workspace) {
+ 		while (con->pending.parent) {

@@ -239,6 +239,12 @@ let
         # Chromium-based apps the agent launches for itself see only its seat, so they
         # take its input (slate-desktop's agent socket, a security context).
         ./patches/swayfx-agent-clients.patch
+        # Window management: a window dropped at the top of the screen is maximized,
+        # at its left or right edge it takes that half (a quarter near the corners),
+        # with a preview while it is held there; `snap` does the same for a key; and
+        # floating windows are resized from a margin around them. After the others:
+        # it builds on the title bar patch's maximize.
+        ./patches/swayfx-snap.patch
       ];
   });
   swayfx06 = pkgs.sway.override { sway-unwrapped = swayfx06-unwrapped; };
