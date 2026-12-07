@@ -478,6 +478,7 @@ def boot(args):
     vm = Machine(args, "boot", with_image=False)
     try:
         login(vm)
+        desktop_login(vm)
         # The login shell is slash: `!` hands a line to the real shell. slash shows the
         # line as it is typed, so nothing a check looks for is spelled out in it.
         checks = (
@@ -541,11 +542,11 @@ def boot(args):
             time.sleep(10 * args.patience)
         results = [line.strip() for line in out.splitlines() if line.strip()][-12:]  # after the echoed command
         log("boot: the desktop runs: " + " | ".join(results))
-        locked_at_login(vm, args)
         time.sleep(10 * args.patience)
         vm.screenshot("desktop.png")
         if args.live_agent:
             add_programs(vm)
+            automatic_login(vm)
         if args.update:
             update(vm, args)
         vm.stop()
@@ -558,39 +559,55 @@ def boot(args):
         raise
 
 
-def locked_at_login(vm, args):
-    """The session started by itself: nobody typed a password. Unless the disk's
-    passphrase was asked while the computer started, the lock screen must be up
-    before the desktop shows, with the keys working again behind it, and the person's
-    password, typed on the computer's keyboard, must open it."""
-    # The lock screen's name, by the note it wrote when the compositor had locked the
-    # session; the mode sway's keys are in; and the mode they were in until the lock
-    # screen was up, as the session's start noted it ("starting" has no bindings).
-    state = ("echo lock=$(cat /proc/$(cat $XDG_RUNTIME_DIR/slate-lock.ready 2> /dev/null)/comm 2> /dev/null):"
-             "$(swaymsg -s $(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock | head -n 1) -t get_binding_state | tr -dc a-z):"
-             "$(cat $XDG_RUNTIME_DIR/sway-ipc.*.sock.started 2> /dev/null):end")
-    locked, opened = "lock=slate-locker:namedefault:namestarting:end", "lock=:namedefault:"
-    _, out = vm.run(state, 120, prefix="!")
-    if args.encrypt:
-        if opened + ":end" not in out:
-            raise Failure(f"boot: the disk's passphrase was typed, and the session is not open with its keys:\n{out}")
-        log("boot: the disk's passphrase was the password; the session is open")
-        return
-    if locked not in out:
-        raise Failure("boot: the session started by itself and is not behind SlateOS's lock screen "
-                      f"(or its keys worked before the lock, or are not back):\n{out}")
-    vm.screenshot("locked.png")
-    vm.type_keys(PASSWORD + "\n")
-    deadline = time.monotonic() + 60 * args.patience
-    while True:
-        _, out = vm.run(state, 120, prefix="!")
-        if opened in out:
-            break
+def screen_state(vm):
+    """What the computer shows: "login" (the login screen runs, nobody's desktop),
+    "desktop" (the person's compositor runs, no login screen), or something else."""
+    # (The words are put together by the shell: slash echoes the line as it is typed.)
+    _, out = vm.run("echo screen=$(pgrep -u greeter -x slate-greeter > /dev/null && echo login)"
+                    ":$(pgrep -u $USER -x sway > /dev/null && echo desktop):end", 120, prefix="!")
+    return "login" if "screen=login::end" in out else "desktop" if "screen=:desktop:end" in out else out[-300:]
+
+
+def desktop_login(vm, what="the installed system"):
+    """The computer started, and nobody typed a password: it must show the login
+    screen and nobody's desktop. The person's password, typed on the machine's
+    keyboard, starts theirs."""
+    deadline = time.monotonic() + 180 * vm.args.patience
+    while (state := screen_state(vm)) != "login":
+        if state == "desktop":
+            raise Failure(f"boot: {what} started into the desktop without asking for a password")
         if time.monotonic() > deadline:
-            vm.screenshot("still-locked.png")
-            raise Failure(f"boot: the password, typed on the keyboard, did not open the lock screen:\n{out}")
-        time.sleep(5 * args.patience)
-    log("boot: the session started locked, and the password typed on the keyboard opened it")
+            vm.screenshot("no-login-screen.png")
+            raise Failure(f"boot: {what} shows no login screen:\n{state}")
+        time.sleep(5 * vm.args.patience)
+    time.sleep(3 * vm.args.patience)      # drawn, and the field has the keyboard
+    vm.screenshot("login-screen.png")
+    vm.type_keys(PASSWORD + "\n")
+    deadline = time.monotonic() + 90 * vm.args.patience
+    while (state := screen_state(vm)) != "desktop":
+        if time.monotonic() > deadline:
+            vm.screenshot("still-at-the-login-screen.png")
+            raise Failure(f"boot: the password, typed on the keyboard of {what}, did not start the desktop:\n{state}")
+        time.sleep(5 * vm.args.patience)
+    log(f"boot: {what} asked for the password at its login screen; typed on the keyboard, it started the desktop")
+
+
+def automatic_login(vm):
+    """The person's choice in Settings, Power: the desktop without the login screen.
+    The system is rebuilt with it; after a restart their session is there unasked."""
+    log("boot: choosing to log in automatically, as Settings does")
+    status, out = as_root(vm, "automatic-login", ["slateos-settings set automatic-login yes 2>&1 | tail -n 20"], 2400)
+    if status != 0 or "Done." not in out:
+        raise Failure(f"boot: slateos-settings set automatic-login yes exited with {status}:\n{out[-2500:]}")
+    restart(vm)
+    login(vm, "the system that logs in by itself")
+    deadline = time.monotonic() + 180 * vm.args.patience
+    while (state := screen_state(vm)) != "desktop":
+        if time.monotonic() > deadline:
+            vm.screenshot("no-automatic-login.png")
+            raise Failure(f"boot: automatic login was chosen, and after a restart the desktop is not there by itself:\n{state}")
+        time.sleep(5 * vm.args.patience)
+    log("boot: with automatic login chosen, the desktop is there after a restart, unasked")
 
 
 def add_programs(vm):
@@ -765,7 +782,8 @@ def update(vm, args):
     release = Release(args)
     new = release.version
     config = {"version": old, "url": f"{release.address}/release/slateos-update.json", "keys": [release.release_key],
-              "config": "/etc/slateos", "trial": True, "health": {"user": USER, "processes": ["slate-desktop"]}}
+              "config": "/etc/slateos", "trial": True,
+              "health": [{"user": "greeter", "processes": ["slate-greeter"]}, {"processes": ["slate-desktop"]}]}
     vm.run(f"printf '%s\\n' '{json.dumps(config)}' > /tmp/update.json", 60, prefix="!")
     install = ["slateos-update --config /tmp/update.json install"]
 
@@ -802,14 +820,17 @@ def update(vm, args):
         raise Failure(f"update: {new} did not start, and something of it is left:\n{left}")
     log(f"update: {new} did not start; {old} runs again and nothing of {new} is left")
 
-    # 2. The same release, left alone: it comes up and becomes the default. The person
-    # has been through the welcome by now, so the first login with the new version
-    # shows what it changed, on their screen, once.
+    # 2. The same release, left alone: it comes up and becomes the default, with nobody
+    # logged in: the login screen that stays up is a version that works. The person has
+    # been through the welcome by now, so the first login with the new version shows
+    # what it changed, on their screen, once.
     generation = install_update("to be started")
     vm.run("mkdir -p ~/.local/state/slate && touch ~/.local/state/slate/welcome-done", 60, prefix="!")
     restart(vm)
     login(vm, f"SlateOS {new}")
     running(new, f"{new} was started on trial")
+    wait_for(vm, r'"outcome": "installed"', 300, f"{new} becoming the default once its login screen stays up")
+    desktop_login(vm, f"SlateOS {new}")
     news = ("echo news=$(slate-desktop windows | tr -d ' \\n' | grep -o '{[^{}]*\"app_id\":\"dev.benchgrid.slate.Welcome\"[^{}]*}'"
             " | grep 'title\":\"NewinSlateOS' | grep -c 'location\":\"screen'):$(cat ~/.local/state/slate/news-seen)")
     deadline = time.monotonic() + 180 * vm.args.patience
@@ -821,7 +842,6 @@ def update(vm, args):
             raise Failure(f"update: {new} runs, and the first login with it did not show what is new on the person's screen:\n{out}")
         time.sleep(10 * vm.args.patience)
     log(f"update: the first login with {new} shows what it changed")
-    wait_for(vm, r'"outcome": "installed"', 300, f"{new} becoming the default once its session stays up")
     _, default = as_root(vm, "default.sh", ["cat /boot/loader/loader.conf"], 60)
     if f"nixos-generation-{generation}.conf" not in default:
         raise Failure(f"update: {new} runs, but the boot menu's default is:\n{default}")

@@ -149,9 +149,3 @@ exec slateos-session-start
 # Volume and brightness pop-up, above the dock.
 exec swayosd-server --style /etc/slate/swayosd.css --top-margin 0.74
 exec sleep 3 && slate-shell --hidden
-
-# Last: where the session starts locked (it started by itself, nobody typed a
-# password), the keys do nothing until the lock screen is up. The file is there only
-# then (services.slate.desktop.lockAtLogin); it puts sway into a mode without
-# bindings when it starts, and nothing should follow that.
-include /etc/slate/sway-login.d/*.conf

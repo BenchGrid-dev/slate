@@ -161,6 +161,8 @@ in
     desktop.enable = true;
     desktop.apps = "minimal";
     desktop.autologinUser = "slate";
+    # The live session is nobody's: it starts by itself, without a login screen.
+    desktop.autologin = true;
     # The live user has no password, and the lock screen takes no empty one: a lock
     # (ten minutes away, Super+L) would shut the person out of the session for good.
     desktop.screenLock = false;

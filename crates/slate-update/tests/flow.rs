@@ -296,7 +296,7 @@ impl Machine {
             ),
             keys: vec![self.public.clone()],
             config: "/etc/slateos".into(),
-            health: None,
+            health: Vec::new(),
             trial: true,
             free_gib: 0,
             release_cache: true,
@@ -796,10 +796,10 @@ fn a_new_version_counts_once_the_session_stays_up() {
     .unwrap();
     std::fs::write(machine.path("system-state"), "starting\n").unwrap();
     let mut updater = machine.updater();
-    updater.config.health = Some(Health {
-        user: "mira".into(),
+    updater.config.health = vec![Health {
+        user: Some("mira".into()),
         processes: vec!["sway".into(), "slate-desktop".into()],
-    });
+    }];
     let root = machine.root.clone();
     let session = std::thread::spawn(move || {
         let process = |pid: u32, name: &str| {
@@ -823,6 +823,49 @@ fn a_new_version_counts_once_the_session_stays_up() {
     assert_eq!(updater.boot().unwrap(), Some(Outcome::Installed));
     session.join().unwrap();
     assert_eq!(machine.default_generation(), 2);
+}
+
+#[test]
+fn the_login_screen_counts_and_so_does_the_desktop_of_someone_who_logged_in() {
+    // What the computer starts into: the login screen (its own user's), or, where
+    // someone logged in before the updater looked, their desktop, whoever they are.
+    for (name, uid) in [("slate-greeter", 990), ("slate-desktop", 1000)] {
+        let machine = Machine::new();
+        machine.publish("0.3.1");
+        install(&machine, Asked::Person).unwrap().unwrap();
+        machine.restart(true);
+        std::fs::create_dir_all(machine.path("etc")).unwrap();
+        std::fs::write(
+            machine.path("etc/passwd"),
+            "greeter:x:990:990::/var/empty:/bin/sh\nmira:x:1000:100::/home/mira:/bin/sh\n",
+        )
+        .unwrap();
+        std::fs::write(machine.path("system-state"), "running\n").unwrap();
+        let dir = machine.root.join("proc/600");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("status"),
+            format!("Name:\t{name}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+        )
+        .unwrap();
+        let mut updater = machine.updater();
+        updater.config.health = vec![
+            Health {
+                user: Some("greeter".into()),
+                processes: vec!["slate-greeter".into()],
+            },
+            Health {
+                user: None,
+                processes: vec!["slate-desktop".into()],
+            },
+        ];
+        assert_eq!(
+            updater.boot().unwrap(),
+            Some(Outcome::Installed),
+            "with {name} running"
+        );
+        assert_eq!(machine.default_generation(), 2);
+    }
 }
 
 #[test]

@@ -44,7 +44,7 @@ Nothing restarts the computer by itself. A version that failed to install, or th
 
 ## The trial start
 
-A new version is not made the default when it is installed. The boot loader is told to start it once; the version you run stays the default. After the restart SlateOS waits until the system has finished starting and the desktop session has stayed up for a while. Only then does the new version become the default.
+A new version is not made the default when it is installed. The boot loader is told to start it once; the version you run stays the default. After the restart SlateOS waits until the system has finished starting and what it starts into has stayed up for a while: the login screen, or the desktop of whoever logged in meanwhile (or is logged in automatically). Only then does the new version become the default; nobody has to log in for it.
 
 If it does not get that far (it hangs, the screen stays black, the desktop does not come up), turn the computer off and on. The old version starts, sees that the new one did not come up, and removes it: the Slate source, the boot menu and the system's generations are as they were before the update. Settings says what happened. You can install the version again when you want to; SlateOS does not try by itself.
 

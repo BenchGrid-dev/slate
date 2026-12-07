@@ -15,6 +15,11 @@ first seconds and not after them; a second lock screen does not get in; and when
 lock screen is killed the compositor keeps the screens locked until another one has
 taken over and been given the password.
 
+The same program is the login screen (`--greeter`), where the password is greetd's
+to judge: against a greetd of the test's own (a socket that speaks greetd's protocol)
+a wrong password leaves it there and cancels the session it asked for, and the right
+one makes the given command the person's session and ends the program.
+
 What is on the screen is asked of the nested compositor (grim, one pixel): its
 desktop is one colour, so anything else there is a lock. It has two screens, the
 window and one without a window, and gets a third while it is locked: every screen
@@ -29,11 +34,15 @@ dev VM), give an upstream sway and the software renderer:
 import argparse
 import json
 import os
+import pwd
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 DESKTOP = (43, 90, 138)          # the nested desktop's colour, #2b5a8a
@@ -69,6 +78,53 @@ def out(cmd, **kw):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=30, **kw).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+class FakeGreetd:
+    """greetd as a greeter sees it: asks for a secret, accepts one password, and notes
+    what it was asked."""
+
+    def __init__(self, path):
+        self.asked = []
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(path)
+        self.server.listen(4)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.talk, args=(conn,), daemon=True).start()
+
+    def talk(self, conn):
+        def take(size):
+            data = b""
+            while len(data) < size:
+                more = conn.recv(size - len(data))
+                if not more:
+                    raise OSError("closed")
+                data += more
+            return data
+
+        try:
+            while True:
+                message = json.loads(take(struct.unpack("=I", take(4))[0]))
+                self.asked.append(message)
+                kind = message.get("type")
+                if kind == "create_session":
+                    answer = {"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password:"}
+                elif kind == "post_auth_message_response":
+                    answer = {"type": "success"} if message.get("response") == PASSWORD else \
+                        {"type": "error", "error_type": "auth_error", "description": "pam_authenticate: AUTH_ERR"}
+                else:
+                    answer = {"type": "success"}
+                data = json.dumps(answer).encode()
+                conn.sendall(struct.pack("=I", len(data)) + data)
+        except (OSError, ValueError):
+            conn.close()
 
 
 def gtk_of_the_session():
@@ -166,8 +222,8 @@ class Nested:
             c is not None and max(abs(a - b) for a, b in zip(c, first)) <= 4 for c in colours)
         return same, colours
 
-    def lock(self, *args):
-        return subprocess.Popen([self.python, self.driver, self.source, *args], env=self.env,
+    def lock(self, *args, **env):
+        return subprocess.Popen([self.python, self.driver, self.source, *args], env=dict(self.env, **env),
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def locked(self):
@@ -296,6 +352,31 @@ def main():
             check("another lock screen takes the lock over", nest.locked() and heir.poll() is None)
             nest.give(PASSWORD)
             check("… and unlocks with the password", left(heir) == 0 and wait_for(nest.desktop_shows, 5))
+
+            # The login screen: the same program, the password greetd's to judge.
+            greetd = FakeGreetd(os.path.join(tmp, "greetd.sock"))
+            me = pwd.getpwuid(os.getuid()).pw_name
+            login = nest.lock("--greeter", "--user", me, "--session", "slateos-session", "--as", "a test",
+                              GREETD_SOCK=os.path.join(tmp, "greetd.sock"))
+            shown = nest.locked()
+            try:
+                name = open(f"/proc/{login.pid}/comm").read().strip()
+            except OSError:
+                name = ""
+            check("the login screen comes up, under the name software update looks for", shown and name == "slate-greeter", name)
+            nest.give("not-the-password")
+            time.sleep(1.5)
+            kinds = [m.get("type") for m in greetd.asked]
+            check("a wrong password leaves it there, and the session it asked greetd for is cancelled",
+                  login.poll() is None and not nest.desktop_shows()
+                  and kinds == ["create_session", "post_auth_message_response", "cancel_session"]
+                  and greetd.asked[0].get("username") == me, str(kinds))
+            nest.give(PASSWORD)
+            code = left(login)
+            started = [m for m in greetd.asked if m.get("type") == "start_session"]
+            check("the right one makes the command the person's session, and the login screen leaves",
+                  code == 0 and len(started) == 1 and started[0].get("cmd") == ["slateos-session", "--as", "a test"]
+                  and wait_for(nest.desktop_shows, 5), f"{code} {started}")
         finally:
             nest.stop()
     print("all passed" if not failures else f"{failures} failed")

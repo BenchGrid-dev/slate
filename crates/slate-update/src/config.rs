@@ -98,9 +98,11 @@ pub struct Config {
     /// The directory of the system configuration, with the Slate source in `slate`.
     #[serde(default = "default_config_dir")]
     pub config: String,
-    /// What must be running before a newly started version counts as working.
-    #[serde(default)]
-    pub health: Option<Health>,
+    /// What must be running before a newly started version counts as working: any
+    /// one of these (the login screen, or somebody's desktop). None: nothing more
+    /// than the system having started.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub health: Vec<Health>,
     /// Start a new version once, on trial, before it becomes the default.
     #[serde(default = "yes")]
     pub trial: bool,
@@ -115,11 +117,28 @@ pub struct Config {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Health {
-    /// The person the desktop logs in by itself.
-    pub user: String,
-    /// Programs of theirs that make up a working session.
+    /// Whose programs: the login screen's user, the person the desktop logs in by
+    /// itself. None: anybody's.
+    #[serde(default)]
+    pub user: Option<String>,
+    /// Programs of theirs that make up a working screen.
     #[serde(default)]
     pub processes: Vec<String>,
+}
+
+/// `health` was one object (or null) before it was a list: both are read.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Health>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        One(Health),
+        Many(Vec<Health>),
+    }
+    Ok(match Option::<Given>::deserialize(d)? {
+        None => Vec::new(),
+        Some(Given::One(health)) => vec![health],
+        Some(Given::Many(list)) => list,
+    })
 }
 
 fn default_config_dir() -> String {
@@ -207,6 +226,28 @@ mod tests {
         assert_eq!(cfg.automatic(&paths), Automatic::Off);
         std::fs::write(&settings, "not json").unwrap();
         assert_eq!(cfg.automatic(&paths), Automatic::Check);
+    }
+
+    #[test]
+    fn health_is_none_one_or_several() {
+        let read = |health: &str| -> Config {
+            serde_json::from_str(&format!(
+                r#"{{"version":"0.3.0","url":"https://example.org/u.json","health":{health}}}"#
+            ))
+            .unwrap()
+        };
+        assert!(read("null").health.is_empty());
+        // As 0.3.0 to 0.3.3 wrote it: the person the desktop logs in by itself.
+        let one = read(r#"{"user":"mira","processes":["slate-desktop"]}"#).health;
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].user.as_deref(), Some("mira"));
+        let several = read(
+            r#"[{"user":"greeter","processes":["slate-greeter"]},{"processes":["slate-desktop"]}]"#,
+        )
+        .health;
+        assert_eq!(several.len(), 2);
+        assert_eq!(several[1].user, None);
+        assert_eq!(several[1].processes, ["slate-desktop"]);
     }
 
     #[test]

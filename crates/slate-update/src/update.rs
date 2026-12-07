@@ -535,9 +535,9 @@ impl Updater {
 
         // It runs. It counts once the system finished starting and the session stays up.
         loop {
-            if let Some(first) = sys.healthy(self.config.health.as_ref()) {
+            if let Some(first) = sys.healthy(&self.config.health) {
                 std::thread::sleep(self.settle);
-                if sys.healthy(self.config.health.as_ref()) == Some(first) {
+                if sys.healthy(&self.config.health) == Some(first) {
                     break;
                 }
             } else {

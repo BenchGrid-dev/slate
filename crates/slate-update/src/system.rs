@@ -439,10 +439,11 @@ impl<'a> Sys<'a> {
         discharging
     }
 
-    /// The system finished starting, and the session the person is logged into by
-    /// default runs. The programs found, so that two looks can be compared: the same
-    /// ones a while later is a session that stays up.
-    pub fn healthy(&self, health: Option<&Health>) -> Option<Vec<(String, u32)>> {
+    /// The system finished starting, and what it starts into runs: the first of
+    /// `health` whose programs are all there (the login screen, or a desktop). The
+    /// programs found, so that two looks can be compared: the same ones a while later
+    /// is a screen that stays up.
+    pub fn healthy(&self, health: &[Health]) -> Option<Vec<(String, u32)>> {
         let state = self
             .command(self.tool("systemctl"), &["is-system-running"])
             .stderr(Stdio::null())
@@ -453,15 +454,20 @@ impl<'a> Sys<'a> {
         if state != "running" && state != "degraded" {
             return None;
         }
-        let Some(health) = health else {
+        if health.is_empty() {
             return Some(Vec::new());
-        };
-        let uid = self.uid(&health.user)?;
-        let mut found = Vec::new();
-        for name in &health.processes {
-            found.push((name.clone(), self.process(uid, name)?));
         }
-        Some(found)
+        health.iter().find_map(|one| {
+            let uid = match &one.user {
+                Some(user) => Some(self.uid(user)?),
+                None => None,
+            };
+            let mut found = Vec::new();
+            for name in &one.processes {
+                found.push((name.clone(), self.process(uid, name)?));
+            }
+            Some(found)
+        })
     }
 
     fn uid(&self, user: &str) -> Option<u32> {
@@ -473,8 +479,8 @@ impl<'a> Sys<'a> {
             .and_then(|fields| fields.get(2)?.parse().ok())
     }
 
-    /// The lowest pid of a process called `name` that belongs to `uid`.
-    fn process(&self, uid: u32, name: &str) -> Option<u32> {
+    /// The lowest pid of a process called `name` that belongs to `uid` (None: to anyone).
+    fn process(&self, uid: Option<u32>, name: &str) -> Option<u32> {
         let mut pids: Vec<u32> = std::fs::read_dir(self.paths.at("/proc"))
             .ok()?
             .flatten()
@@ -488,7 +494,7 @@ impl<'a> Sys<'a> {
                         .map(|v| v.trim().to_string())
                 };
                 let owner: u32 = field("Uid:")?.split_whitespace().next()?.parse().ok()?;
-                (field("Name:")? == name && owner == uid).then_some(pid)
+                (field("Name:")? == name && uid.is_none_or(|uid| owner == uid)).then_some(pid)
             })
             .collect();
         pids.sort_unstable();
@@ -748,7 +754,10 @@ mod tests {
         process(900, "sway", 1000);
         assert_eq!(sys.uid("mira"), Some(1000));
         assert_eq!(sys.uid("nobody-here"), None);
-        assert_eq!(sys.process(1000, "sway"), Some(700));
-        assert_eq!(sys.process(1000, "slate-desktop"), None);
+        assert_eq!(sys.process(Some(1000), "sway"), Some(700));
+        assert_eq!(sys.process(Some(1000), "slate-desktop"), None);
+        // Anybody's: the lowest of them all.
+        assert_eq!(sys.process(None, "sway"), Some(650));
+        assert_eq!(sys.process(Some(1001), "sway"), None);
     }
 }

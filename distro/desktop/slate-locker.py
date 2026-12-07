@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""slate-locker: SlateOS's lock screen.
+"""slate-locker: SlateOS's lock screen, and its login screen.
 
     slate-locker          lock; the person's password unlocks
     slate-locker --idle   the same, started by the idle timer: for the first five
                           seconds any key, click or movement takes it away unasked
                           (someone reading a long page is still there)
+    slate-locker --greeter [--user NAME] --session COMMAND...
+                          the login screen: greetd's greeter, in the small session
+                          greetd starts for it. The password is greetd's to judge;
+                          when it is right, COMMAND becomes the person's session
+                          and this program leaves. NAME is who is shown first.
 
 On every screen: the wallpaper, blurred and darkened; the time and the day; who is
 logged in; a field for the password, with what was typed as dots and a wrong password
-said in words. And whether Slate is at work behind it.
+said in words. And whether Slate is at work behind it. The login screen is the same
+picture: the person who logs in (a click on the name goes to the next one, where the
+computer has several), and Restart and Shut Down in the corner.
 
 The lock is the compositor's (ext-session-lock-v1, through gtk4-layer-shell): while it
 holds, the compositor shows nothing but these windows and gives the person's keyboard
@@ -26,6 +33,8 @@ import ctypes
 import json
 import os
 import pwd
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -71,6 +80,11 @@ entry.field:disabled { color: rgba(255, 255, 255, 0.6); }
 entry.field > text { color: white; }
 entry.field > text > placeholder { color: rgba(255, 255, 255, 0.62); }
 entry.field image { color: rgba(255, 255, 255, 0.8); }
+button.who { background: none; border: none; box-shadow: none; padding: 2px 10px; border-radius: 10px; color: white; }
+button.who:hover { background: rgba(255, 255, 255, 0.14); }
+.power button { min-height: 32px; padding: 0 14px; border-radius: 16px; color: rgba(255, 255, 255, 0.86); font-size: 13px;
+                font-weight: 600; background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: none; }
+.power button:hover { background: rgba(255, 255, 255, 0.22); }
 @keyframes lock-wrong { 0% { margin-left: 0; margin-right: 0; } 20% { margin-left: 18px; } 40% { margin-right: 18px; margin-left: 0; }
                         60% { margin-left: 10px; margin-right: 0; } 80% { margin-right: 10px; margin-left: 0; }
                         100% { margin-left: 0; margin-right: 0; } }
@@ -112,20 +126,77 @@ def blurred(path):
         return None
 
 
-def person():
-    """(the name shown, the login name, a picture of them or None)."""
-    entry = pwd.getpwuid(os.getuid())
+def person(entry=None):
+    """(the name shown, the login name, a picture of them or None): of whoever runs
+    this, or of a line of the password file."""
+    entry = entry or pwd.getpwuid(os.getuid())
     full = entry.pw_gecos.split(",")[0].strip()
     face = next((p for p in (os.path.join(entry.pw_dir, ".face"), f"/var/lib/AccountsService/icons/{entry.pw_name}")
-                 if os.path.isfile(p)), None)
+                 if os.access(p, os.R_OK) and os.path.isfile(p)), None)
     return full or entry.pw_name, entry.pw_name, face
 
 
-def name_process():
-    """slate-desktop asks whether the screen is locked by looking for this name."""
+def people(first=None):
+    """The people who log in on this computer (not the system's accounts), the one
+    named first."""
+    found = [e for e in pwd.getpwall()
+             if 1000 <= e.pw_uid < 60000 and not e.pw_shell.endswith(("/nologin", "/false"))]
+    found.sort(key=lambda e: (e.pw_name != first, e.pw_uid))
+    return [person(e) for e in found]
+
+
+class Greetd:
+    """greetd, as its greeter talks to it: one question, one answer, each a JSON object
+    behind its length (four bytes, the machine's byte order)."""
+
+    def __init__(self, path=None):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(path or os.environ["GREETD_SOCK"])
+
+    def ask(self, **message):
+        data = json.dumps(message).encode()
+        self.sock.sendall(struct.pack("=I", len(data)) + data)
+        size = struct.unpack("=I", self.take(4))[0]
+        return json.loads(self.take(size))
+
+    def take(self, size):
+        data = b""
+        while len(data) < size:
+            more = self.sock.recv(size - len(data))
+            if not more:
+                raise OSError("greetd closed the connection")
+            data += more
+        return data
+
+
+def log_in(user, password, command):
+    """Ask greetd to log a person in and to make `command` their session. (True, "")
+    when the session is theirs: greetd starts it once this program has left. (False,
+    why) otherwise: why is empty for a wrong password."""
+    greetd = Greetd()
+    answer = greetd.ask(type="create_session", username=user)
+    while answer.get("type") == "auth_message":
+        # A question gets the password; a message is only acknowledged.
+        if answer.get("auth_message_type") in ("secret", "visible"):
+            answer = greetd.ask(type="post_auth_message_response", response=password)
+        else:
+            answer = greetd.ask(type="post_auth_message_response")
+    if answer.get("type") == "success":
+        answer = greetd.ask(type="start_session", cmd=command, env=[])
+        if answer.get("type") == "success":
+            return True, ""
+    else:
+        greetd.ask(type="cancel_session")
+    wrong = answer.get("error_type") == "auth_error"
+    return False, "" if wrong else str(answer.get("description") or "greetd did not start the session")
+
+
+def name_process(name):
+    """slate-desktop asks whether the screen is locked by looking for this name (and
+    software update, whether the login screen is up)."""
     try:
-        ctypes.CDLL(None, use_errno=True).prctl(15, b"slate-locker", 0, 0, 0)   # PR_SET_NAME
-        ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0)                  # PR_SET_DUMPABLE: no core with a password in it
+        ctypes.CDLL(None, use_errno=True).prctl(15, name, 0, 0, 0)   # PR_SET_NAME
+        ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0)       # PR_SET_DUMPABLE: no core with a password in it
     except (OSError, AttributeError):
         pass
 
@@ -154,21 +225,19 @@ class Face(Gtk.Window):
         top.append(self.clock)
         face.append(top)
 
-        full, _login, picture = lock.who
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.END, halign=Gtk.Align.CENTER,
                        margin_bottom=EDGE)
-        avatar = None
-        if picture:
-            try:
-                avatar = Gtk.Picture(paintable=Gdk.Texture.new_from_filename(picture), content_fit=Gtk.ContentFit.COVER,
-                                     can_shrink=True, width_request=76, height_request=76, css_classes=["avatar"], overflow=Gtk.Overflow.HIDDEN)
-            except GLib.Error:
-                avatar = None
-        if avatar is None:
-            avatar = Gtk.Label(label=full[:1].upper(), css_classes=["avatar"])
-        avatar.set_halign(Gtk.Align.CENTER)
-        form.append(avatar)
-        form.append(Gtk.Label(label=full, css_classes=["name"]))
+        self.portrait = Gtk.Box(halign=Gtk.Align.CENTER)
+        form.append(self.portrait)
+        self.name = Gtk.Label(css_classes=["name"])
+        if lock.greeter and len(lock.people) > 1:
+            # Several people log in here: a click goes to the next one.
+            who = Gtk.Button(child=self.name, css_classes=["who"], halign=Gtk.Align.CENTER, tooltip_text="Someone else")
+            who.connect("clicked", lambda *_: lock.next_person())
+            form.append(who)
+        else:
+            form.append(self.name)
+        self.show_person()
         self.entry = Gtk.PasswordEntry(placeholder_text="Enter Password", show_peek_icon=True, css_classes=["field"],
                                        halign=Gtk.Align.CENTER, margin_top=6)
         self.entry.connect("activate", lambda *_: lock.check(self))
@@ -179,6 +248,14 @@ class Face(Gtk.Window):
         self.slate = Gtk.Label(css_classes=["slate"], margin_top=14)
         form.append(self.slate)
         face.append(form)
+        if lock.greeter:
+            # Nobody is logged in, so nothing is lost: the computer can be turned off from here.
+            power = Gtk.Box(spacing=10, halign=Gtk.Align.END, valign=Gtk.Align.END, margin_end=22, margin_bottom=22, css_classes=["power"])
+            for label, command in (("Restart", "reboot"), ("Shut Down", "poweroff")):
+                button = Gtk.Button(label=label)
+                button.connect("clicked", lambda _b, command=command: subprocess.Popen(["systemctl", command]))
+                power.append(button)
+            overlay.add_overlay(power)
 
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.on_key)
@@ -191,6 +268,24 @@ class Face(Gtk.Window):
         self.add_controller(click)
         self.moved_from = None
         self.connect("map", lambda *_: self.entry.grab_focus())
+
+    def show_person(self):
+        """Whose password is asked: their picture (or their initial) and their name."""
+        full, _login, picture = self.lock.who
+        child = self.portrait.get_first_child()
+        if child is not None:
+            self.portrait.remove(child)
+        avatar = None
+        if picture:
+            try:
+                avatar = Gtk.Picture(paintable=Gdk.Texture.new_from_filename(picture), content_fit=Gtk.ContentFit.COVER,
+                                     can_shrink=True, width_request=76, height_request=76, css_classes=["avatar"], overflow=Gtk.Overflow.HIDDEN)
+            except GLib.Error:
+                avatar = None
+        if avatar is None:
+            avatar = Gtk.Label(label=full[:1].upper(), css_classes=["avatar"])
+        self.portrait.append(avatar)
+        self.name.set_text(full)
 
     def on_key(self, _controller, keyval, _code, _state):
         if self.lock.forgive("key"):
@@ -209,16 +304,28 @@ class Face(Gtk.Window):
         elif abs(x - self.moved_from[0]) + abs(y - self.moved_from[1]) > 24:
             self.lock.forgive("motion")
 
-    def on_press(self, *_):
-        if not self.lock.forgive("click"):
-            self.entry.grab_focus()
+    def on_press(self, gesture, _n, x, y):
+        if self.lock.forgive("click"):
+            return
+        # A press on a button is the button's; anywhere else, back to the field.
+        hit = self.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while hit is not None and hit is not self:
+            if isinstance(hit, Gtk.Button):
+                return
+            hit = hit.get_parent()
+        self.entry.grab_focus()
 
 
 class Lock:
-    def __init__(self, idle):
-        self.idle = idle
+    def __init__(self, idle=False, greeter=False, first=None, session=()):
+        # As the login screen: whose it may be, and what becomes their session.
+        self.greeter, self.session = greeter, list(session)
+        self.people = people(first) if greeter else [person()]
+        if not self.people:
+            self.people = [person()]
+        self.idle = idle and not greeter
         self.started = time.monotonic()
-        self.who = person()
+        self.who = self.people[0]
         self.faces = {}
         self.failed = 0
         self.checking = False
@@ -237,6 +344,8 @@ class Lock:
         if not SessionLock.is_supported():
             print("slate-locker: this compositor has no session lock (ext-session-lock-v1)", file=sys.stderr)
             return 2
+        # Light on dark, whatever the session's appearance (the login screen has none).
+        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -250,7 +359,8 @@ class Lock:
         self.cover()
         GLib.timeout_add(500, self.tick)
         self.tick()
-        threading.Thread(target=self.watch_slate, daemon=True).start()
+        if not self.greeter:
+            threading.Thread(target=self.watch_slate, daemon=True).start()
         if self.code is None:
             self.loop.run()
         return 1 if self.code is None else self.code
@@ -314,6 +424,17 @@ class Lock:
 
     # ---- the password
 
+    def next_person(self):
+        """The login screen, for the next of the people who log in here."""
+        if self.checking:
+            return
+        self.who = self.people[(self.people.index(self.who) + 1) % len(self.people)]
+        self.say("")
+        for face in self.faces.values():
+            face.show_person()
+            face.entry.set_text("")
+            face.entry.grab_focus()
+
     def typed(self, face):
         if face.entry.get_text() and not self.checking:
             self.say("")
@@ -334,16 +455,20 @@ class Lock:
         self.say("Checking…")
 
         def work():
+            why = ""
             try:
-                ok = authenticate(self.who[1], password)
+                if self.greeter:
+                    ok, why = log_in(self.who[1], password, self.session)
+                else:
+                    ok = authenticate(self.who[1], password)
             except Exception as e:  # noqa: BLE001
-                print(f"slate-locker: PAM: {e}", file=sys.stderr)
-                ok = False
-            GLib.idle_add(self.checked, face, ok)
+                print(f"slate-locker: {'greetd' if self.greeter else 'PAM'}: {e}", file=sys.stderr)
+                ok, why = False, str(e) if self.greeter else ""
+            GLib.idle_add(self.checked, face, ok, why)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def checked(self, face, ok):
+    def checked(self, face, ok, why=""):
         self.checking = False
         if ok:
             self.unlock()
@@ -354,7 +479,8 @@ class Lock:
             f.entry.set_sensitive(True)
         face.entry.add_css_class("wrong")
         GLib.timeout_add(450, lambda: (face.entry.remove_css_class("wrong"), False)[1])
-        self.say("Wrong password" if self.failed == 1 else f"Wrong password ({self.failed} tries)", wrong=True)
+        # Not the password: what greetd said went wrong.
+        self.say(why or ("Wrong password" if self.failed == 1 else f"Wrong password ({self.failed} tries)"), wrong=True)
         face.entry.grab_focus()
         return False
 
@@ -395,9 +521,18 @@ class Lock:
 
 
 def main():
-    name_process()
+    args = sys.argv[1:]
+    # What follows --session is the session's command, whatever it holds.
+    session = args[args.index("--session") + 1:] if "--session" in args else []
+    args = args[:args.index("--session")] if "--session" in args else args
+    greeter = "--greeter" in args
+    first = args[args.index("--user") + 1] if "--user" in args[:-1] else None
+    if greeter and not session:
+        print("slate-locker: --greeter needs --session COMMAND (what a login starts)", file=sys.stderr)
+        return 64
+    name_process(b"slate-greeter" if greeter else b"slate-locker")
     Gtk.init()
-    return Lock("--idle" in sys.argv[1:]).run()
+    return Lock("--idle" in args, greeter, first, session).run()
 
 
 if __name__ == "__main__":

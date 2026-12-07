@@ -15,6 +15,8 @@ in
     enable = true;
     desktop.enable = true;
     desktop.apps = "@APPS@";
+    # Who the login screen shows. Their session starts by itself only where they
+    # turned that on in Settings, Power.
     desktop.autologinUser = "@USER@";
     loginShellUsers = [ "@USER@" ];
     # What Settings chooses for the whole system (the agent programs, input methods),

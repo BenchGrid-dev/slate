@@ -284,6 +284,44 @@ let
     ended
     exit $code
   '';
+  # The login screen: greetd's greeter. SlateOS's lock screen in that role
+  # (slate-locker --greeter), in a session of its own with nothing else in it. The
+  # compositor is the session's, so a computer that shows the login screen can run
+  # the desktop; where SwayFX does not come up plain sway is tried, and where neither
+  # does, the text greeter: there is always a way to log in.
+  # When the person is logged in, the note says so and the little session ends:
+  # greetd starts theirs. (A script: `;` would end the command in sway's file.)
+  greeterRun = pkgs.writeShellScript "slate-greeter-run" ''
+    # Nothing of a desktop session is set up here: the system's icons and fonts by
+    # their place, and no accessibility bus to wait for.
+    export XDG_DATA_DIRS="/run/current-system/sw/share''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+    export GTK_A11Y=none
+    ${slateLocker}/bin/slate-locker --greeter ${lib.optionalString (cfg.desktop.autologinUser != null) "--user ${cfg.desktop.autologinUser}"} \
+      --session ${slateosSession}/bin/slateos-session \
+      && ${pkgs.coreutils}/bin/touch "''${XDG_RUNTIME_DIR:-/tmp}/slate-greeter.done"
+    ${config.programs.sway.package}/bin/swaymsg exit
+  '';
+  greeterConfig = pkgs.writeText "slate-greeter.conf" ''
+    output * bg #0d0e12 solid_color
+    seat * xcursor_theme Bibata-Modern-Classic 24
+    input type:touchpad {
+        tap enabled
+        natural_scroll enabled
+    }
+    exec ${greeterRun}
+  '';
+  slateGreeter = pkgs.writeShellScript "slate-greeter" ''
+    PATH=${lib.makeBinPath [ pkgs.coreutils config.systemd.package ]}:$PATH
+    run="''${XDG_RUNTIME_DIR:-/tmp}"
+    rm -f "$run/slate-greeter.done"
+    for sway in ${lib.concatStringsSep " " (lib.unique [ "${config.programs.sway.package}/bin/sway" "${pkgs.sway}/bin/sway" ])}; do
+      start=$(date +%s)
+      $sway --config ${greeterConfig} > /dev/null 2>&1
+      # Someone logged in, or it ran for a while and was ended: greetd goes on.
+      if [ -e "$run/slate-greeter.done" ] || [ $(( $(date +%s) - start )) -ge 20 ]; then exit 0; fi
+    done
+    exec ${pkgs.tuigreet}/bin/tuigreet --time --remember --cmd ${slateosSession}/bin/slateos-session
+  '';
   slatePolkitAgent = pkgs.writeShellScript "slate-polkit-agent" ''
     while :; do ${pkgs.soteria}/bin/soteria; sleep 2; done
   '';
@@ -293,40 +331,17 @@ let
     "slate-idle.service" "slate-battery.service" "slate-mirror.service" ]
     ++ lib.optional (inputMethods != [ ]) "slate-input-method.service"
     ++ lib.optionals cfg.update.enable [ "slate-update-notify.path" "slate-update-notify.service" ];
-  # Whether a session starts locked. One that starts by itself (autologinUser) was
-  # given to whoever turned the computer on: unless a passphrase for the disk was
-  # asked while it started, the lock screen comes before the desktop. A configuration
-  # can say so either way (desktop.lockAtLogin).
-  lockAtLogin = cfg.desktop.enable && cfg.desktop.screenLock && cfg.desktop.autologinUser != null
-    && (if cfg.desktop.lockAtLogin != null then cfg.desktop.lockAtLogin
-        else config.boot.initrd.luks.devices == { });
+  # Whether the person's session starts by itself when the computer does: what the
+  # configuration says, or else what they chose in Settings (the settings file). Off
+  # where neither says so: the computer starts with the login screen.
+  autologin = cfg.desktop.enable && cfg.desktop.autologinUser != null
+    && (if cfg.desktop.autologin != null then cfg.desktop.autologin
+        else settingsFromFile.automaticLogin or false);
   # The first thing the session runs: the background screen if the backend gave none,
   # the person's focus on a real screen (sway focuses the first output, which can be the
   # headless one, and the first windows would open there), then the display handed to
   # systemd and the supervised desktop services started.
   slateosSessionStart = pkgs.writeShellScriptBin "slateos-session-start" ''
-    ${lib.optionalString lockAtLogin ''
-      # Nobody typed a password to get here: the screen is locked before anything is
-      # on it. Until the lock screen is up no key does anything either (the mode
-      # "starting", /etc/slate/sway-login.d/starting.conf). The desktop then starts behind
-      # the lock, and is there when the password has been typed. A session that
-      # cannot be locked ends: it is not handed over open.
-      started="$SWAYSOCK.started"
-      if [ ! -e "$started" ]; then
-        # The mode the keys are in now, for the note: "starting" is what kept them
-        # from doing anything so far.
-        keys=$(swaymsg -t get_binding_state | tr -dc a-z)
-        ${slateLock}/bin/slate-lock
-        if [ ! -e "''${XDG_RUNTIME_DIR:-/tmp}/slate-lock.ready" ]; then
-          echo "slateos-session-start: the screen could not be locked at login; the session ends" >&2
-          sleep 3
-          swaymsg exit
-          exit 1
-        fi
-        echo "$keys" > "$started"
-      fi
-      swaymsg mode default
-    ''}
     outputs() { swaymsg -t get_outputs | grep -o '"name": "[^"]*"' | cut -d'"' -f4; }
     outputs | grep -q '^HEADLESS-' || swaymsg create_output
     # Both screens, before anything opens on them: on a slow machine they take a moment
@@ -890,24 +905,21 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = ''
-        With desktop.enable, start this user's session when the computer starts,
-        instead of showing a greeter. The session starts locked unless the disk's
-        passphrase was asked (desktop.lockAtLogin): the person's password is still
-        what opens the desktop.
+        The person this computer is for: who the login screen shows first, and whose
+        session starts by itself where automatic login is on (desktop.autologin).
+        Naming them does not log them in.
       '';
     };
 
-    desktop.lockAtLogin = lib.mkOption {
+    desktop.autologin = lib.mkOption {
       type = lib.types.nullOr lib.types.bool;
       default = null;
       description = ''
-        Whether a session that starts by itself (desktop.autologinUser) starts with
-        the lock screen: the desktop is there, behind it, once the person's password
-        has been typed. Null, the default: yes, unless the disk is encrypted and its
-        passphrase was asked while the computer started
-        (boot.initrd.luks.devices), which is the password then. False hands the
-        desktop to whoever turns the computer on. Without desktop.screenLock there
-        is no lock screen to start with.
+        Whether the session of desktop.autologinUser starts with the computer,
+        without the login screen and its password. Null, the default: their choice
+        in Settings (Power, Log in automatically; `automaticLogin` in the settings
+        file), which is off until they make it. True: always (the live image, a
+        kiosk). False: never, and Settings does not offer it.
       '';
     };
 
@@ -1372,18 +1384,6 @@ in
       "slate/wallpaper-dark.jpg".source = ../desktop/wallpaper-dark.jpg;
       "slate/wallpaper-light.jpg".source = ../desktop/wallpaper-light.jpg;
       "slate/sway.d/effects.conf" = lib.mkIf cfg.desktop.effects { source = ../desktop/sway/effects.conf; };
-      # A session that starts locked (lockAtLogin): until slateos-session-start has
-      # the lock screen up, the keys do nothing. The mode has one binding because a
-      # mode exists by having one. sway enters it when it starts, before it reads
-      # any input (a command it defers); a reload does not run that command and
-      # leaves the default mode, so the keys of a running session stay. Read last
-      # by the configuration: nothing should follow a change of mode.
-      "slate/sway-login.d/starting.conf" = lib.mkIf lockAtLogin {
-        text = ''
-          mode "starting" bindsym --no-warn XF86Launch9 nop
-          mode "starting"
-        '';
-      };
       # After the panel, the dock and the first terminal are up.
       "slate/dock.json".source = dockDefaults;
       "slate/swayosd.css".source = ../desktop/swayosd/style.css;
@@ -1398,6 +1398,14 @@ in
           available = lib.mapAttrs (_: p: p.version) agentPrograms;
           installed = map lib.getName cfg.agents;
         };
+        # Whether the person's session starts by itself, and whether that is theirs to
+        # choose here (it is built into the system: `set` rebuilds).
+        login = {
+          automatic = autologin;
+          user = cfg.desktop.autologinUser;
+          choice = cfg.desktop.enable && cfg.desktop.autologin == null && cfg.settingsFile != null
+            && cfg.desktop.autologinUser != null;
+        };
         # Null: settings.json decides at run time (slate-desktop, slate-idle).
         agent = {
           whileLocked = cfg.desktop.agentWhileLocked;
@@ -1407,16 +1415,22 @@ in
         };
       };
     };
+    # The login screen asks for the password, and after a logout it is there again.
+    # Where the person chose it (autologin), their session starts with the computer,
+    # once: greetd's initial session.
     services.greetd = lib.mkIf cfg.desktop.enable {
       enable = true;
-      settings.default_session =
-        if cfg.desktop.autologinUser != null then {
-          command = "${slateosSession}/bin/slateos-session";
-          user = cfg.desktop.autologinUser;
-        } else {
-          command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --cmd ${slateosSession}/bin/slateos-session";
+      settings = {
+        default_session = {
+          command = "${slateGreeter}";
           user = "greeter";
         };
+      } // lib.optionalAttrs autologin {
+        initial_session = {
+          command = "${slateosSession}/bin/slateos-session";
+          user = cfg.desktop.autologinUser;
+        };
+      };
     };
 
     # slated per user session: approvals, audit, snapshots, undo.
@@ -1716,13 +1730,15 @@ in
       config = "/etc/slateos";
       trial = cfg.update.trial;
       release_cache = cfg.update.releaseCache;
-      # A new version counts as working once the session the desktop logs into by
-      # itself stays up. slate-desktop needs the compositor and is restarted when it
-      # fails, so the same process twenty seconds later is a desktop that runs.
-      health =
-        if cfg.desktop.enable && cfg.desktop.autologinUser != null
-        then { user = cfg.desktop.autologinUser; processes = [ "slate-desktop" ]; }
-        else null;
+      # A new version counts as working once what the computer starts into stays up:
+      # the login screen, or somebody's desktop (theirs who logged in meanwhile, or the
+      # person's whose session starts by itself). Either needs the compositor, and
+      # slate-desktop is restarted when it fails, so the same process twenty seconds
+      # later is a screen that works.
+      health = lib.optionals cfg.desktop.enable [
+        { user = "greeter"; processes = [ "slate-greeter" ]; }
+        { processes = [ "slate-desktop" ]; }
+      ];
     };
 
     # At every start: make a version that came up the default, or put back what an

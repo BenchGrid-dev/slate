@@ -3,7 +3,8 @@
 
     slateos-settings show                        what the running system has and offers
     slateos-settings get KEY                     the value in effect (agent-while-locked, lock-while-agent-works,
-                                                 automatic-updates, bypass-approvals, codex-sandbox, lock-after)
+                                                 automatic-updates, bypass-approvals, codex-sandbox, lock-after,
+                                                 automatic-login)
     slateos-settings set input-methods NAME,...  install these input methods ("none": no input method)
     slateos-settings set agents NAME,...         install these agent programs: claude-code, codex ("all": every
                                                  one this release offers; "none": remove them)
@@ -17,12 +18,15 @@
     slateos-settings set bypass-approvals yes|no yes: sessions start with approvals bypassed (/auto on)
     slateos-settings set codex-sandbox keep|lift lift: Codex runs outside its own sandbox
     slateos-settings set lock-after SECONDS      the screen locks after this long without input; 0: never
+    slateos-settings set automatic-login yes|no  yes: the person's session starts with the computer, without the
+                                                 login screen and its password (after a logout the login screen
+                                                 is there as always)
 
 The choices live in settings.json next to the system configuration (/etc/slateos, or
 /etc/nixos where there is no /etc/slateos), and the configuration itself wins where it
-sets the same option. Input methods and the agent programs are built into the system
-(services.slate.settingsFile): `set` rebuilds it, and puts the file back the way it was
-if the rebuild fails. The agent programs are not part of SlateOS's image; the rebuild
+sets the same option. Input methods, the agent programs and automatic login are built
+into the system (services.slate.settingsFile): `set` rebuilds it, and puts the file back
+the way it was if the rebuild fails. The agent programs are not part of SlateOS's image; the rebuild
 downloads them (Claude Code from Anthropic, Codex from cache.nixos.org), so it needs
 a network. The agent's choices are read while the session runs and take effect at once.
 `set` runs as root, so only someone with the password changes what the agent may do.
@@ -226,6 +230,27 @@ def set_agents(value):
     print("Done.")
 
 
+def login_get():
+    return "yes" if system().get("login", {}).get("automatic") else "no"
+
+
+def set_automatic_login(value):
+    if value not in ("yes", "no"):
+        fail("automatic-login takes yes|no", 2)
+    login = system().get("login", {})
+    if not login.get("choice"):
+        fail("whether the session starts by itself is not chosen here: this system's configuration decides it "
+             "(services.slate.desktop.autologin), names nobody (desktop.autologinUser), reads no settings.json "
+             "(services.slate.settingsFile), or has no desktop", 2)
+    rebuild_with("automaticLogin", value == "yes",
+                 f"{login.get('user')}'s session starts with the computer" if value == "yes"
+                 else "the login screen asks for the password")
+    if login_get() != value:
+        fail("the system did not take the choice: its configuration does not read settings.json "
+             "(services.slate.settingsFile)", 3)
+    print("Done. It holds from the next start of the computer.")
+
+
 def rebuild_with(key, value, what):
     """Write one choice the system is built from, and build the system with it; a
     rebuild that fails leaves settings.json as it was."""
@@ -257,6 +282,7 @@ def main():
         effective["automatic-updates"] = updates_get()
         effective.update({name: guard_get(name) for name in GUARDS})
         effective["lock-after"] = lock_after_get()
+        effective["automatic-login"] = login_get()
         print(json.dumps({"file": settings_path(), **system(), "effective": effective}, indent=2))
         return
     if args[0] == "get" and len(args) == 2 and args[1] == "automatic-updates":
@@ -271,7 +297,11 @@ def main():
     if args[0] == "get" and len(args) == 2 and args[1] == "lock-after":
         print(lock_after_get())
         return
-    if args[0] == "set" and len(args) == 3 and (args[1] in ("input-methods", "agents", "automatic-updates", "lock-after")
+    if args[0] == "get" and len(args) == 2 and args[1] == "automatic-login":
+        print(login_get())
+        return
+    if args[0] == "set" and len(args) == 3 and (args[1] in ("input-methods", "agents", "automatic-updates", "lock-after",
+                                                            "automatic-login")
                                                or args[1] in AGENT or args[1] in GUARDS):
         if os.geteuid() != 0:
             fail("needs root: sudo slateos-settings set ...")
@@ -283,6 +313,8 @@ def main():
             updates_set(args[2])
         elif args[1] == "lock-after":
             lock_after_set(args[2])
+        elif args[1] == "automatic-login":
+            set_automatic_login(args[2])
         elif args[1] in GUARDS:
             guard_set(args[1], args[2])
         else:

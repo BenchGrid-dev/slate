@@ -620,18 +620,19 @@ class Page(Gtk.Box):
     def toast(self, text):
         self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=4))
 
-    def set_protected(self, why, key, value, ok, undo):
+    def set_protected(self, why, key, value, ok, undo, timeout=120):
         """Change one of root's choices (`slateos-settings set KEY VALUE`): the ones that
         lower a guard. It asks for the person's password, every time, with `why` in the
         dialog. `ok()` once the change is made; `undo()` (put the control back) when the
-        password was not given or the change failed."""
+        password was not given or the change failed. `timeout`: longer for a choice the
+        system is rebuilt with."""
         env = dict(os.environ, SLATE_ASKPASS_TITLE="Settings needs your password", SLATE_ASKPASS_BODY=why)
         # -k: always the password, never sudo's cached credentials (which a click by
         # the agent within minutes of the person's own change would ride on).
         cmd = ["sudo", "-k", "-A", SLATEOS_SETTINGS, "set", key, value]
 
         def work():
-            p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
+            p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout)
             return p.returncode, (p.stderr or p.stdout).strip()
 
         def done(res):
@@ -1464,7 +1465,49 @@ class PowerPage(Page):
         lock_note = Adw.ActionRow(title="The screen also locks before the computer sleeps", subtitle="Super+L locks it now")
         screen.add(lock_note)
 
+        # Whether the computer asks who is there when it starts. Root's choice, and
+        # built into the system: only where the system leaves it to Settings.
+        try:
+            with open("/etc/slate/system-settings.json", encoding="utf-8") as f:
+                login = json.load(f).get("login") or {}
+        except (OSError, ValueError):
+            login = {}
+        self.login_now = bool(login.get("automatic"))
+        self.login_busy = False
+        if login.get("choice"):
+            start = Adw.PreferencesGroup(
+                title="Startup",
+                description="The computer starts with the login screen and asks for your password. Changing this needs "
+                            "your password and rebuilds the system, which takes a minute; it holds from the next start.")
+            self.page.add(start)
+            self.login_row = Adw.SwitchRow(title="Log in automatically", subtitle=self.LOGIN_NOTE, active=self.login_now)
+            self.login_row.connect("notify::active", lambda *_: self.choose_login())
+            start.add(self.login_row)
+
         self.every(10, self.refresh)
+
+    LOGIN_NOTE = "Your desktop without the login screen. Whoever turns the computer on is in."
+
+    def choose_login(self):
+        want = self.login_row.get_active()
+        if self.login_busy or want == self.login_now:
+            return      # the switch going back after a change that was not made
+        self.login_busy = True
+        self.login_row.set_sensitive(False)
+        self.login_row.set_subtitle("Updating the system…")
+
+        def finish(made):
+            if made:
+                self.login_now = want
+            self.login_row.set_active(self.login_now)
+            self.login_row.set_subtitle(self.LOGIN_NOTE)
+            self.login_row.set_sensitive(True)
+            self.login_busy = False
+
+        self.set_protected(
+            "To start your desktop with the computer, without the login screen. Whoever turns the computer on is then in."
+            if want else "To have the computer ask for your password when it starts.",
+            "automatic-login", "yes" if want else "no", ok=lambda: finish(True), undo=lambda: finish(False), timeout=1800)
 
     def idle_conf(self):
         try:
