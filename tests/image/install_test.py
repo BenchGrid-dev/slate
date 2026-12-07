@@ -436,7 +436,8 @@ def unlock(vm):
     typed = 0
     deadline = time.monotonic() + 900 * vm.args.patience
     while time.monotonic() < deadline:
-        if "login: " in vm.buffer:
+        # (Since this start: after a restart the console holds the prompt of the start before.)
+        if "login: " in vm.buffer[vm.seen:]:
             return
         # A whole interval between two looks at the screen, whatever the console prints
         # meanwhile (the firmware and the boot menu write to it too). Under emulation
