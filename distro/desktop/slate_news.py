@@ -22,7 +22,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 CHANGELOGS = ("/etc/slate/changelog.md", os.path.join(HERE, "../../CHANGELOG.md"))
 SOURCE = "https://github.com/BenchGrid-dev/slate"
 ALL_VERSIONS = f"{SOURCE}/blob/main/CHANGELOG.md"
-# A released version's heading; "Unreleased" and "0.3.2 — not released" are not.
+# A released version's heading; "Unreleased" and a heading without a date ("1.0.5 — not released") are not.
 RELEASE = re.compile(r"^(\d+(?:\.\d+)+) — (\d{4})-(\d{2})-(\d{2})$")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 # What stands inside a line: code, a link, bold.

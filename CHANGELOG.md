@@ -33,7 +33,7 @@ Changes since 0.3.3:
 - Software update judges a new version by what the computer starts into: the login screen that stays up, or the desktop of someone who logged in meanwhile (it was the desktop of the person logged in automatically). `health` in the updater's configuration is a list of such alternatives; the one object of earlier versions is still read.
 - Fix: a request that interrupted the one before (the queue's "send now") showed in the Slate prompt with the sentence that tells the agent how it came, in front of it and on the same line. The card shows what you typed; the agent still gets the sentence.
 - Fix: the window that connects the agent was called "Welcome to SlateOS" in the dock and the window switcher, whatever it showed. A window of the welcome is now named for its page.
-- Fix: Slate's daemon could end up outside systemd's care, its service failed. With a login screen, the first thing a login starts can be a slash shell (a text console, ssh) while the daemon's service is still on its way; slash, finding no daemon, started one itself, and the service found its socket taken, tried five times and gave up. slash now asks systemd for the service and starts a daemon of its own only where there is no such service, and the service no longer gives up. The image test, which logs in on the console before anyone logs in at the screen, found it on the tag of 0.3.4 (not released, see below).
+- Fix: Slate's daemon could end up outside systemd's care, its service failed. With a login screen, the first thing a login starts can be a slash shell (a text console, ssh) while the daemon's service is still on its way; slash, finding no daemon, started one itself, and the service found its socket taken, tried five times and gave up. slash now asks systemd for the service and starts a daemon of its own only where there is no such service, and the service no longer gives up. The image test, which logs in on the console before anyone logs in at the screen, found it on the tag of 0.3.4, which has it as a known issue.
 
 Known limitations, where they differ from 0.3.3's:
 
@@ -44,9 +44,13 @@ Known limitations, where they differ from 0.3.3's:
 - What the New in SlateOS window shows is this changelog, in English, as it was written for the release.
 - The update from 0.3.2 to 0.3.3 on the Dell laptop was the first one on real hardware, and it worked. The ARM image was built by the release, not installed again by hand.
 
-## 0.3.4 — not released
+## 0.3.4 — 2026-12-07
 
-Tagged on 2026-12-07 and never published. The image test on its tag installed a system whose Slate daemon was not systemd's: the test logs in on a text console before anyone logs in at the new login screen, the slash shell of that login started a daemon of its own while the daemon's service was on its way, and the service, finding the socket taken, gave up. Earlier runs of the same test had been lucky with the timing. Everything 0.3.4 was to bring is in 0.3.5, with this fixed.
+0.3.5 without its last fix: what 0.3.4 brought is listed there. It has that fault as a known issue, and 0.3.5 followed the same day; a system of 0.3.3 is offered 0.3.5 directly.
+
+Known issue, fixed in 0.3.5:
+
+- **Slate's daemon can run outside systemd on a new installation.** When the first login after the computer starts is on a text console or over ssh, before anyone logs in at the login screen, the slash shell of that login finds no daemon and starts one itself while the daemon's service is still on its way; the service finds the socket taken, tries five times, gives up and shows as failed. The daemon that runs answers slash as before, but nothing restarts it should it stop. A first login at the login screen does not run into it. The image test, which logs in on the console first, found it on this version's tag; earlier runs had been lucky with the timing. Update to 0.3.5.
 
 ## 0.3.3 — 2026-12-06
 
@@ -87,7 +91,7 @@ The desktop, since 0.3.1 (found in the first days on a laptop):
 
 Known limitations, where they differ from 0.3.1's:
 
-- One installation on real hardware has been completed: a Dell laptop with an Intel processor and Intel Wi-Fi, from the image of 0.3.2 (not released, see below) with its installer started by hand. The first attempt on that laptop, with 0.3.1, is what found the installation faults above. Everything else was tested in virtual machines, with a simulated Wi-Fi card, access point and touchpad, and a hardware scan made to answer as on a PC. The touchpad settings, the gestures and the desktop changes have not been seen on a real touchpad or a real screen yet.
+- One installation on real hardware has been completed: a Dell laptop with an Intel processor and Intel Wi-Fi, from the image of 0.3.2 with its installer started by hand (0.3.2's known issue, fixed here). The first attempt on that laptop, with 0.3.1, is what found the installation faults above. Everything else was tested in virtual machines, with a simulated Wi-Fi card, access point and touchpad, and a hardware scan made to answer as on a PC. The touchpad settings, the gestures and the desktop changes have not been seen on a real touchpad or a real screen yet.
 - Minimizing a window has no animation (opening and closing have one).
 - Text can look soft at display scales between 1 and 2 (1.25, 1.5): the parts of the desktop that cannot draw at such a scale (the menu bar, the file manager, the editor) are drawn at twice the size and scaled down. On a 1080p laptop, scale 1 is the sharp choice for now. The Display page's "HiDPI preset" is meant for virtual machines and does nothing useful on a real screen.
 - The desktop's files are shown by Xfce's desktop manager: its dialogs (new folder, rename) look like the file manager's, not like Settings.
@@ -96,9 +100,14 @@ Known limitations, where they differ from 0.3.1's:
 - The ARM image was evaluated and built by the release, not installed again by hand for this release.
 - The packages are still those 0.3.0 was built with (nixos-26.05 of 2026-11-08).
 
-## 0.3.2 — not released
+## 0.3.2 — 2026-12-06
 
-Tagged on 2026-12-06 and never published. Its image could not be installed from the desktop: the graphical installer did not start. The two modules it shares with Settings had been copied into its package under the names the build gives source files (`<hash>-slate_agent.py`), so the program stopped at its first import; the image test installed from the console and did not notice. The first person to put that image on a stick found it. Everything 0.3.2 was to bring is in 0.3.3, with this fixed and with a check, when the installer is packaged and again in the image test, that it starts.
+The installation fixes of 0.3.3 without the one for the graphical installer, which 0.3.2 has as a known issue: what it brought is listed under 0.3.3, Installing. It was published after 0.3.5, with its known issues; to install SlateOS, use a newer image.
+
+Known issues, fixed in 0.3.3:
+
+- **The graphical installer does not start.** In the live session, Install SlateOS opens nothing. The two modules the installer shares with Settings had been copied into its package under the names the build gives source files (`<hash>-slate_agent.py`), so the program stopped at its first import; the image test installed from the console and did not notice. The first person to put the image on a stick found it, and the first installation on a PC was made from this image with the installer started by hand from a terminal (the commands are in the release's notes). 0.3.3 checks, when the installer is packaged and again in the image test, that it starts.
+- The welcome at the first login of an installed system could open on the agent's background screen, where nobody sees it (Super+B shows that screen), and could come up light on the dark desktop.
 
 ## 0.3.1 — 2026-12-05
 
