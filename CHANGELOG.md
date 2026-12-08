@@ -4,6 +4,7 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 
 ## Unreleased
 
+- Fix: Slate's daemon could end up outside systemd's care, its service failed. With a login screen, the first thing a login starts can be a slash shell (a text console, ssh) while the daemon's service is still on its way; slash, finding no daemon, started one itself, and the service found its socket taken, tried five times and gave up. slash now asks systemd for the service and starts a daemon of its own only where there is no such service, and the service no longer gives up. The image test, which logs in on the console before anyone logs in at the screen, found it on the tag of 0.3.4.
 ## 0.3.4 — 2026-12-07
 
 The computer asks who you are before it shows the desktop: it starts with a login screen, and the lock screen is SlateOS's own, with your name and a field for the password. Windows go where you drag them: to the top of the screen, onto a half, into a corner. Settings chooses the fonts, a line that starts with `!` in the Slate prompt runs in a terminal, and after an update a window says what the update changed; this text is the first it shows.

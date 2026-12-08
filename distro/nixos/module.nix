@@ -1439,6 +1439,9 @@ in
       wantedBy = [ "default.target" ];
       path = [ pkg pkgs.btrfs-progs pkgs.libnotify pkgs.coreutils ];
       environment = lib.mkIf (cfg.snapshotRoot != null) { SLATE_SNAPSHOT_ROOT = cfg.snapshotRoot; };
+      # It does not give up: a slated that some shell started first (it holds the
+      # socket, and this one leaves again) is no reason to stay away for good.
+      unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
         ExecStart = "${pkg}/bin/slated";
         Restart = "always";

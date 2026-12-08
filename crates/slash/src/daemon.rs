@@ -34,6 +34,20 @@ impl Daemon {
         if !auto_start {
             bail!("slated is not running");
         }
+        // Where slated is a service of the person's systemd (SlateOS), it is systemd's to
+        // start: one of it, with the service's environment, restarted when it stops. A
+        // slated started from here would hold the socket the service is about to bind,
+        // which happens when this shell is the first thing a login starts (a text
+        // console, ssh) and the service is still on its way.
+        if start_service() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(d) = Self::open() {
+                    return Ok(d);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         let bin = sibling_bin("slated");
         let log = slate_proto::state_dir().join("slated.log");
         let _ = std::fs::create_dir_all(slate_proto::state_dir());
@@ -283,6 +297,23 @@ fn ask_user(tool_name: &str, summary: &str, tier: &str, reason: &str) -> (bool, 
             (false, false)
         }
     }
+}
+
+/// Ask the person's systemd for its slated service. False where there is none to ask
+/// (no systemd, no such unit), or where the socket is not the service's (SLATE_SOCK
+/// names another: a test's, a second instance's).
+fn start_service() -> bool {
+    if std::env::var_os(slate_proto::ENV_SOCK).is_some() {
+        return false;
+    }
+    std::process::Command::new("systemctl")
+        .args(["--user", "start", "slated.service"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 /// The connection to slated is gone (as opposed to slated answering with an error).
