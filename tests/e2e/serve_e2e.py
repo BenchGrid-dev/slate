@@ -107,6 +107,10 @@ def main():
     except subprocess.TimeoutExpired:
         p.kill()
     check("quit exits cleanly", p.returncode == 0, str(p.returncode))
+    # The daemon slash started for this run's socket does not leave by itself.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import reap
+    reap.end(env["SLATE_SOCK"])
     if snapshots:
         shutil.rmtree(work, ignore_errors=True)
         taken = os.path.join(state, "slate", "snapshots")

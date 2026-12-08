@@ -44,6 +44,7 @@ class Slash:
         # A sign-in of the person's own must not be what answers: no ANTHROPIC_* from outside.
         env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
         env.update(SLATE_SOCK=os.path.join(state, "slated.sock"), XDG_STATE_HOME=state, XDG_CONFIG_HOME=self.config, NO_COLOR="1")
+        self.sock = env["SLATE_SOCK"]
         if mac:
             env["HOME"] = self.config
         self.p = subprocess.Popen([BIN, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
@@ -83,6 +84,10 @@ class Slash:
             self.p.wait(timeout=15)
         except Exception:
             self.p.kill()
+        # The daemon slash started for this session's socket does not leave by itself.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import reap
+        reap.end(self.sock)
 
 
 def main():

@@ -168,6 +168,10 @@ def main():
     if ARGS.backend == "codex":
         check("/audit shows Codex's file patch by its files", "apply_patch" in r and "e2e.txt" in r, r.strip()[-300:])
     s.close()
+    # The daemon slash started for this run's socket does not leave by itself.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import reap
+    reap.end(env["SLATE_SOCK"])
     if snapshots:
         shutil.rmtree(work, ignore_errors=True)
         taken = os.path.join(state, "slate", "snapshots")
