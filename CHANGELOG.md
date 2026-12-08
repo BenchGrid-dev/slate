@@ -4,8 +4,7 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 
 ## Unreleased
 
-- Fix: Slate's daemon could end up outside systemd's care, its service failed. With a login screen, the first thing a login starts can be a slash shell (a text console, ssh) while the daemon's service is still on its way; slash, finding no daemon, started one itself, and the service found its socket taken, tried five times and gave up. slash now asks systemd for the service and starts a daemon of its own only where there is no such service, and the service no longer gives up. The image test, which logs in on the console before anyone logs in at the screen, found it on the tag of 0.3.4.
-## 0.3.4 — 2026-12-07
+## 0.3.5 — 2026-12-07
 
 The computer asks who you are before it shows the desktop: it starts with a login screen, and the lock screen is SlateOS's own, with your name and a field for the password. Windows go where you drag them: to the top of the screen, onto a half, into a corner. Settings chooses the fonts, a line that starts with `!` in the Slate prompt runs in a terminal, and after an update a window says what the update changed; this text is the first it shows.
 
@@ -34,6 +33,7 @@ Changes since 0.3.3:
 - Software update judges a new version by what the computer starts into: the login screen that stays up, or the desktop of someone who logged in meanwhile (it was the desktop of the person logged in automatically). `health` in the updater's configuration is a list of such alternatives; the one object of earlier versions is still read.
 - Fix: a request that interrupted the one before (the queue's "send now") showed in the Slate prompt with the sentence that tells the agent how it came, in front of it and on the same line. The card shows what you typed; the agent still gets the sentence.
 - Fix: the window that connects the agent was called "Welcome to SlateOS" in the dock and the window switcher, whatever it showed. A window of the welcome is now named for its page.
+- Fix: Slate's daemon could end up outside systemd's care, its service failed. With a login screen, the first thing a login starts can be a slash shell (a text console, ssh) while the daemon's service is still on its way; slash, finding no daemon, started one itself, and the service found its socket taken, tried five times and gave up. slash now asks systemd for the service and starts a daemon of its own only where there is no such service, and the service no longer gives up. The image test, which logs in on the console before anyone logs in at the screen, found it on the tag of 0.3.4 (not released, see below).
 
 Known limitations, where they differ from 0.3.3's:
 
@@ -43,6 +43,10 @@ Known limitations, where they differ from 0.3.3's:
 - Two windows that share the screen as halves are not resized together by the line between them, and a window that is maximized or on a half does not follow when the screen's size changes.
 - What the New in SlateOS window shows is this changelog, in English, as it was written for the release.
 - The update from 0.3.2 to 0.3.3 on the Dell laptop was the first one on real hardware, and it worked. The ARM image was built by the release, not installed again by hand.
+
+## 0.3.4 — not released
+
+Tagged on 2026-12-07 and never published. The image test on its tag installed a system whose Slate daemon was not systemd's: the test logs in on a text console before anyone logs in at the new login screen, the slash shell of that login started a daemon of its own while the daemon's service was on its way, and the service, finding the socket taken, gave up. Earlier runs of the same test had been lucky with the timing. Everything 0.3.4 was to bring is in 0.3.5, with this fixed.
 
 ## 0.3.3 — 2026-12-06
 
