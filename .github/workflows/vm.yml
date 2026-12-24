@@ -71,8 +71,17 @@ jobs:
         run: |
           nix build --inputs-from . nixpkgs#qemu_kvm --out-link qemu
           echo "$PWD/qemu/bin" >> "$GITHUB_PATH"
-          fv=$(nix build --inputs-from . nixpkgs#OVMF.fd --no-link --print-out-paths)/FV
-          if [ "$ARCH" = x86_64 ]; then echo "FIRMWARE=$fv/OVMF.fd" >> "$GITHUB_ENV"; else echo "FIRMWARE=$fv/QEMU_EFI.fd" >> "$GITHUB_ENV"; fi
+          if [ "$ARCH" = x86_64 ]; then
+            fv=$(nix build --inputs-from . nixpkgs#OVMF.fd --no-link --print-out-paths)/FV
+            echo "FIRMWARE=--firmware $fv/OVMF.fd" >> "$GITHUB_ENV"
+          else
+            # QEMU's own build of the firmware, its code and variable store as two flash
+            # devices. (QEMU_EFI.fd as -bios stopped after its banner here, under emulation.)
+            code=$(ls qemu/share/qemu/edk2-aarch64-code.fd)
+            vars=$(ls qemu/share/qemu/edk2-arm-vars.fd qemu/share/qemu/edk2-aarch64-vars.fd 2> /dev/null | head -n 1)
+            echo "FIRMWARE=--firmware $PWD/$code --firmware-vars $PWD/$vars" >> "$GITHUB_ENV"
+          fi
+          cat "$GITHUB_ENV"
       - name: The release's image
         run: |
           version=${VERSION_INPUT#v}
@@ -84,7 +93,7 @@ jobs:
           rm image/"$name".part*
           (cd image && sha256sum -c "$name.sha256")
       - name: Install it on a virtual disk, start it, package it
-        run: python3 distro/release/make-vm.py --iso image/slateos-*.iso --firmware "$FIRMWARE" --workdir "$RUNNER_TEMP/vm" --out vm --quiet
+        run: python3 distro/release/make-vm.py --iso image/slateos-*.iso $FIRMWARE --workdir "$RUNNER_TEMP/vm" --out vm --quiet
       # A release asset must stay under 2 GiB: what is larger goes in parts, with the
       # checksum of the whole, as the image does.
       - name: In parts, where a file is too large for a release

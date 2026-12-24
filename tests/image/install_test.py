@@ -89,6 +89,10 @@ class Machine:
             if os.path.exists(path):
                 os.remove(path)
         cpu = "host" if args.accel == "kvm" else "max"
+        if args.arch == "aarch64" and args.accel == "tcg":
+            # Pointer authentication, which the kernel uses at every function return, in
+            # the cheap form QEMU offers for emulation: the architected one makes it crawl.
+            cpu += ",pauth-impdef=on"
         command = [
             f"qemu-system-{args.arch}",
             "-machine", ("q35" if args.arch == "x86_64" else "virt") + f",accel={args.accel}",
