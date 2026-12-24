@@ -4,6 +4,8 @@ Small releases, often. Patch releases are snapshots the maintainer can test; a m
 
 ## Unreleased
 
+- **A ready-made virtual machine.** Trying SlateOS meant giving it a computer or a virtual machine, starting the image and installing: a quarter of an hour of questions before the first look at the desktop. Each release now also carries SlateOS installed on a virtual disk, for UTM on a Mac with Apple Silicon (`slateos-X.Y.Z-aarch64-utm.zip`) and for QEMU on x86_64 (`slateos-X.Y.Z-x86_64.qcow2`). The release's own installer makes it from the image (`distro/release/make-vm.py`, in the Virtual machine workflow), so it is what an installation makes, with automatic login, without the redistributable firmware (some 800 MB no virtual machine needs) and without an agent program, which the welcome downloads; the user is `slate`, the password `slate`. Before it is attached, the disk is started once in a throwaway layer: the desktop has to come up with nobody logging in and the welcome open. It is about as large as the image and comes in two parts the same way.
+
 ## 0.3.5 — 2026-12-07
 
 The computer asks who you are before it shows the desktop: it starts with a login screen, and the lock screen is SlateOS's own, with your name and a field for the password. Windows go where you drag them: to the top of the screen, onto a half, into a corner. Settings chooses the fonts, a line that starts with `!` in the Slate prompt runs in a terminal, and after an update a window says what the update changed; this text is the first it shows.

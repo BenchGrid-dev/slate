@@ -9,6 +9,8 @@ name: Release
 #   a draft release of the tag.
 # - What software update reads: the tag's source archive, the manifest that names it
 #   and the manifest's signature by the release key, on the same draft.
+# - The virtual machines: the image installed on a virtual disk, made from the images
+#   on the draft by .github/workflows/vm.yml, and attached to it.
 #
 # A tag starts it. The draft becomes the release when the maintainer has written its
 # notes and publishes it (docs/releasing.md). By hand (Actions, Release, Run workflow)
@@ -122,6 +124,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" parts/* --clobber
+
+  # The virtual machines, from the images now on the draft.
+  vm:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/vm.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets: inherit
 
   # What software update reads. The release key is a secret of the environment
   # "release", which only a run for a tag v* may use (docs/releasing.md): this job is

@@ -1,0 +1,135 @@
+name: Virtual machine
+
+# SlateOS installed on a virtual disk, ready to start (distro/release/make-vm.py): a UTM
+# virtual machine for Macs with Apple silicon (aarch64) and a qcow2 disk for x86_64
+# (QEMU, virt-manager, GNOME Boxes). Made from a release's own image, the one attached
+# to its draft or its release, by the image's own installer.
+#
+# The Release workflow calls it once both images are on the draft, and the virtual
+# machines go on the same draft. By hand (Actions, Virtual machine, Run workflow) it
+# makes them for a version whose images are released, and attaches them to that release
+# only when asked; otherwise they stay with the run for a few days, to try.
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      attach:
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release whose images to install (0.3.5)
+        type: string
+        required: true
+      attach:
+        description: Attach the virtual machines to that release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  vm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Where the runner has no KVM, QEMU emulates the processor: more than an hour.
+    timeout-minutes: 240
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION_INPUT: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo docker image prune --all --force > /dev/null 2>&1 || true
+          df -h /
+      - name: Let the runner use KVM, where it has it
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            ls -l /dev/kvm
+          else
+            echo "No /dev/kvm on this runner: QEMU emulates the processor."
+          fi
+      - uses: cachix/install-nix-action@v31
+      - name: QEMU and firmware
+        run: |
+          nix build --inputs-from . nixpkgs#qemu_kvm --out-link qemu
+          echo "$PWD/qemu/bin" >> "$GITHUB_PATH"
+          fv=$(nix build --inputs-from . nixpkgs#OVMF.fd --no-link --print-out-paths)/FV
+          if [ "$ARCH" = x86_64 ]; then echo "FIRMWARE=$fv/OVMF.fd" >> "$GITHUB_ENV"; else echo "FIRMWARE=$fv/QEMU_EFI.fd" >> "$GITHUB_ENV"; fi
+      - name: The release's image
+        run: |
+          version=${VERSION_INPUT#v}
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          name="slateos-$version-$ARCH-linux.iso"
+          mkdir image
+          gh release download "v$version" --dir image --pattern "$name.*"
+          cat image/"$name".part* > "image/$name"
+          rm image/"$name".part*
+          (cd image && sha256sum -c "$name.sha256")
+      - name: Install it on a virtual disk, start it, package it
+        run: python3 distro/release/make-vm.py --iso image/slateos-*.iso --firmware "$FIRMWARE" --workdir "$RUNNER_TEMP/vm" --out vm --quiet
+      # A release asset must stay under 2 GiB: what is larger goes in parts, with the
+      # checksum of the whole, as the image does.
+      - name: In parts, where a file is too large for a release
+        run: |
+          mkdir release
+          for file in vm/*; do
+            case "$file" in *.sha256) cp "$file" release/; continue ;; esac
+            if [ "$(stat -c %s "$file")" -lt 2000000000 ]; then cp "$file" release/; continue; fi
+            split -b 1900M --numeric-suffixes=1 -a 1 "$file" "release/$(basename "$file").part"
+            cat release/"$(basename "$file")".part* | sha256sum | cut -d' ' -f1 | grep -qx "$(cut -d' ' -f1 "$file.sha256")"
+          done
+          ls -l release
+      - name: Attach to the release
+        if: inputs.attach
+        run: gh release upload "v$VERSION" release/* --clobber
+      # Whole, for a download in one piece: on the storage of the binary cache, where
+      # every download is paid for. Only where the repository says so (the variable
+      # SLATEOS_VM_DOWNLOADS is "azure").
+      - name: Whole, on the cache's storage
+        if: inputs.attach && vars.SLATEOS_VM_DOWNLOADS == 'azure'
+        env:
+          AZURE_STORAGE_SAS: ${{ secrets.AZURE_STORAGE_SAS }}
+        run: |
+          base=$(jq -r .url distro/release/cache.json)
+          base="${base%/cache}/vm/$VERSION"
+          sas=${AZURE_STORAGE_SAS#\?}
+          for file in vm/*; do
+            name=$(basename "$file")
+            curl -sf --retry 3 -T "$file" -H "x-ms-blob-type: BlockBlob" -H "x-ms-version: 2021-08-06" \
+              -H "Content-Type: application/octet-stream" "$base/$name?$sas" -o /dev/null
+            curl -sfI "$base/$name" > /dev/null
+            echo "$base/$name"
+          done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.attach }}
+        with:
+          name: vm-${{ matrix.arch }}
+          path: vm/*
+          retention-days: 3
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vm-${{ matrix.arch }}-logs
+          path: |
+            ${{ runner.temp }}/vm/*.log
+            ${{ runner.temp }}/vm/*.png
+          if-no-files-found: ignore
