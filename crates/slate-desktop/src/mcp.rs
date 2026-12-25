@@ -339,7 +339,7 @@ fn process_age(pid: u32) -> Option<f64> {
         .next()?
         .parse()
         .ok()?;
-    (ticks > 0.0).then(|| uptime - start / ticks)
+    (ticks > 0.0).then_some(uptime - start / ticks)
 }
 
 fn seat0_focus() -> Option<i64> {
