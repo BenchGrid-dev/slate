@@ -552,6 +552,8 @@ def boot(args):
         if args.live_agent:
             add_programs(vm)
             automatic_login(vm)
+        # After those: they compare settings.json as a whole.
+        time_zone(vm)
         if args.update:
             update(vm, args)
         vm.stop()
@@ -613,6 +615,24 @@ def automatic_login(vm):
             raise Failure(f"boot: automatic login was chosen, and after a restart the desktop is not there by itself:\n{state}")
         time.sleep(5 * vm.args.patience)
     log("boot: with automatic login chosen, the desktop is there after a restart, unasked")
+
+
+# The zone the clock shows, the one the system was built with (in system-settings.json
+# its only "zone"), and the abbreviation `date` prints.
+ZONE_CHECK = ("echo zone=$(readlink /etc/localtime):$(date +%Z):"
+              "$(grep -o \'\"zone\":\"[^\"]*\"\' /etc/slate/system-settings.json | cut -d\'\"\' -f4)")
+ZONE = r"zone=/etc/zoneinfo/Asia/Shanghai:CST:Asia/Shanghai"
+
+
+def time_zone(vm):
+    """The person's choice in Settings, Date & Time: the clock changes at once, and the
+    system is rebuilt with the zone (the update checks that it is kept)."""
+    log("boot: choosing a time zone, as Settings does")
+    status, out = as_root(vm, "time-zone", ["slateos-settings set time-zone Asia/Shanghai 2>&1 | tail -n 20"], 2400)
+    _, now = vm.run(ZONE_CHECK, 120, prefix="!")
+    if "Done." not in out or not re.search(ZONE, now):
+        raise Failure(f"boot: slateos-settings set time-zone Asia/Shanghai exited with {status}:\n{out[-2500:]}\n{now[-400:]}")
+    log("boot: the clock shows Asia/Shanghai, and the system is built with it")
 
 
 def add_programs(vm):
@@ -850,8 +870,11 @@ def update(vm, args):
     _, default = as_root(vm, "default.sh", ["cat /boot/loader/loader.conf"], 60)
     if f"nixos-generation-{generation}.conf" not in default:
         raise Failure(f"update: {new} runs, but the boot menu's default is:\n{default}")
+    _, zone = vm.run(ZONE_CHECK, 120, prefix="!")
+    if not re.search(ZONE, zone):
+        raise Failure(f"update: {new} runs without the time zone chosen before it:\n{zone[-400:]}")
     vm.screenshot("updated.png")
-    log(f"update: {new} came up on trial and is the default now")
+    log(f"update: {new} came up on trial and is the default now, in the time zone chosen before")
 
     # 3. Back to the version before.
     status, out = as_root(vm, "back.sh", ["slateos-update back"], 600)

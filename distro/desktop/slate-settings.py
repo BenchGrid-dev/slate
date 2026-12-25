@@ -2,14 +2,15 @@
 """Slate Settings: the settings app of the Slate desktop.
 
 Pages: Network (Wi-Fi), Bluetooth, Display (resolution, scale, HiDPI, with a
-confirm-or-revert countdown), Appearance, Sound, Keyboard (input methods), Power
-(battery, power mode, screen lock), Printers, Software Update, Slate (agent status,
-memories) and AI.
+confirm-or-revert countdown), Appearance, Sound, Keyboard (input methods), Mouse &
+Touchpad, Date & Time (the time zone), Power (battery, power mode, screen lock),
+Printers, Software Update, Slate (agent status, memories) and AI.
 Display changes are applied live through sway and persisted to
 ~/.config/slate/sway.d/output.conf, which the Slate sway profile includes.
 
     slate-settings [PAGE]    open on a page: network, bluetooth, display, power, update, ...
 """
+import datetime
 import glob
 import json
 import os
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import zoneinfo
 
 import gi
 
@@ -1895,6 +1897,180 @@ class PointerPage(Page):
         self.no_pad.set_visible(not any(i.get("type") == "touchpad" for i in inputs))
 
 
+# ---- Date & Time ------------------------------------------------------------------
+
+ZONEINFO = "/etc/zoneinfo"
+
+
+def utc_offset(zone, now):
+    """The zone's offset from UTC at `now`, as in UTC+8, UTC+5:30, UTC-3 or UTC."""
+    try:
+        delta = zoneinfo.ZoneInfo(zone).utcoffset(now)
+    except Exception:  # noqa: BLE001
+        return ""
+    minutes = int(delta.total_seconds() // 60)
+    if minutes == 0:
+        return "UTC"
+    sign, minutes = ("+" if minutes > 0 else "-"), abs(minutes)
+    return f"UTC{sign}{minutes // 60}" + (f":{minutes % 60:02d}" if minutes % 60 else "")
+
+
+def time_zones():
+    """The zones to choose from, (zone, label), from the time zone database's tables:
+    the label names the city, its country, the table's note and the offset now, for a
+    search by any of them. Sorted by label, UTC first."""
+    countries = {}
+    try:
+        with open(os.path.join(ZONEINFO, "iso3166.tab"), encoding="utf-8") as f:
+            for line in f:
+                if line.strip() and not line.startswith("#"):
+                    code, _, name = line.rstrip("\n").partition("\t")
+                    countries[code] = name
+    except OSError:
+        pass
+    found = {}
+    # zone.tab has one country to a zone, and a note where a country has several zones
+    # ("Beijing Time", "Eastern (most areas)"); zone1970.tab has zones it lacks.
+    for tab in ("zone.tab", "zone1970.tab"):
+        try:
+            with open(os.path.join(ZONEINFO, tab), encoding="utf-8") as f:
+                for line in f:
+                    cols = line.rstrip("\n").split("\t")
+                    if line.startswith("#") or len(cols) < 3:
+                        continue
+                    note = cols[3] if tab == "zone.tab" and len(cols) > 3 else ""
+                    found.setdefault(cols[2], (cols[0].split(",")[0], note))
+        except OSError:
+            continue
+    now = datetime.datetime.now(datetime.timezone.utc)
+    zones = []
+    for zone, (code, note) in found.items():
+        city = zone.rsplit("/", 1)[-1].replace("_", " ")
+        label = f"{city}, {countries.get(code, zone.split('/')[0])}" + (f" \u2014 {note}" if note else "")
+        zones.append((zone, f"{label} \u00b7 {utc_offset(zone, now)}"))
+    zones.sort(key=lambda z: z[1].casefold())
+    return [("UTC", "UTC \u00b7 Coordinated Universal Time")] + zones
+
+
+def current_zone():
+    """The zone the clock shows: where /etc/localtime points."""
+    try:
+        target = os.readlink("/etc/localtime")
+    except OSError:
+        return "UTC"
+    return target[len(ZONEINFO) + 1:] if target.startswith(ZONEINFO + "/") else "UTC"
+
+
+class DateTimePage(Page):
+    """The time zone of the computer: root's choice (slateos-settings time-zone), built
+    into the system."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        tz = system_settings().get("timeZone") or {}
+        self.zones = time_zones()
+        self.current = current_zone()
+        if self.current not in (z for z, _ in self.zones):
+            # One outside the tables (Etc/GMT-3, or an old name): listed as it is.
+            self.zones.insert(1, (self.current, self.current.replace("_", " ")))
+        self.busy = False
+
+        group = Adw.PreferencesGroup(
+            title="Time Zone",
+            description="The clock in the menu bar and every app show the time of this zone. Changing it needs your "
+                        "password: the clock changes at once, and SlateOS updates the system to keep it, which takes a minute."
+            if tz.get("choice") else
+            "The clock in the menu bar and every app show the time of this zone. "
+            + ("This system's configuration sets it (time.timeZone with lib.mkForce), so it is not changed here."
+               if tz else "This system does not let Settings change it."))
+        self.page.add(group)
+        # The zone as the row's subtitle: beside the title it was cut short.
+        self.zone_row = Adw.ComboRow(title="Time zone", model=Gtk.StringList.new([label for _, label in self.zones]),
+                                     enable_search=True, use_subtitle=True)
+        self.zone_row.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
+        if self.zone_row.find_property("search-match-mode"):
+            # "china", "beijing" or "new york" finds the zone, not only the start of a label.
+            self.zone_row.set_search_match_mode(Gtk.StringFilterMatchMode.SUBSTRING)
+        self.zone_row.set_selected(self.index(self.current))
+        self.zone_row.connect("notify::selected", lambda *_: self.choose())
+        group.add(self.zone_row)
+        self.clock = Adw.ActionRow(title="Time")
+        group.add(self.clock)
+        self.zone_row.set_sensitive(bool(tz.get("choice")))
+
+        self.progress = Adw.ActionRow(title="", visible=False)
+        self.progress.add_prefix(Adw.Spinner())
+        group.add(self.progress)
+        self.every(5, self.tick)
+
+    def index(self, zone):
+        return next((i for i, (z, _) in enumerate(self.zones) if z == zone), 0)
+
+    def tick(self):
+        time.tzset()        # /etc/localtime may point elsewhere now
+        self.clock.set_subtitle(time.strftime("%A %-d %B, %H:%M %Z"))
+
+    def clocks_moved(self):
+        """The clocks show another zone now: the menu bar's at once, not at its next minute
+        (waybar reads the zone when it draws; SIGUSR2 has it draw everything again)."""
+        self.tick()
+        for name in ("waybar", ".waybar-wrapped"):
+            run(["pkill", "-USR2", "-u", str(os.getuid()), "-x", name])
+
+    def choose(self):
+        i = self.zone_row.get_selected()
+        if self.busy or i == Gtk.INVALID_LIST_POSITION or self.zones[i][0] == self.current:
+            return      # the row going back after a change that was not made
+        zone, label = self.zones[i]
+        name = label.split(" \u00b7 ")[0]
+        self.busy = True
+        self.zone_row.set_sensitive(False)
+        self.progress.set_visible(True)
+        self.progress.set_title("Changing the time zone…")
+        self.progress.set_subtitle("")
+        env = dict(os.environ, SLATE_ASKPASS_TITLE="Settings needs your password",
+                   SLATE_ASKPASS_BODY=f"To set the time zone to {name}.")
+        cmd = ["sudo", "-A", SLATEOS_SETTINGS, "set", "time-zone", zone]
+        moved = [False]
+
+        def work():
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+            tail = []
+            for line in p.stdout:
+                tail = (tail + [line.rstrip()])[-8:]
+                if line.startswith("Updating the system"):
+                    # The clock has changed; what follows keeps it.
+                    moved[0] = True
+                    GLib.idle_add(self.clocks_moved)
+                    GLib.idle_add(self.progress.set_title, "Keeping it: updating the system…")
+                short = progress_line(line)
+                if short:
+                    GLib.idle_add(self.progress.set_subtitle, short)
+            return p.wait(), tail
+
+        def done(res):
+            code, tail = (1, [str(res)]) if isinstance(res, Exception) else res
+            self.progress.set_visible(False)
+            self.busy = False
+            self.zone_row.set_sensitive(True)
+            if code == 0:
+                self.current = zone
+                self.toast(f"The time zone is {name}.")
+            else:
+                self.zone_row.set_selected(self.index(self.current))
+                if moved[0]:
+                    self.clocks_moved()     # back to the zone it was
+                if tail and all(t.startswith("sudo:") for t in tail if t.strip()):
+                    self.toast("Nothing changed: the password was not given.")
+                else:
+                    err = Adw.AlertDialog(heading="The time zone was not changed", body="\n".join(tail[-5:]))
+                    err.add_response("ok", "OK")
+                    err.present(self.win)
+            self.tick()
+
+        in_thread(work, done)
+
+
 # ---- Printers ---------------------------------------------------------------------
 
 class PrintersPage(Page):
@@ -2281,6 +2457,7 @@ class Window(Adw.ApplicationWindow):
             ("Sound", "audio-volume-high-symbolic", SoundPage),
             ("Keyboard", "input-keyboard-symbolic", lambda: KeyboardPage(self)),
             ("Mouse & Touchpad", "input-mouse-symbolic", lambda: PointerPage(self)),
+            ("Date & Time", "preferences-system-time-symbolic", lambda: DateTimePage(self)),
             ("Power", "battery-good-symbolic", lambda: PowerPage(self)),
             ("Printers", "printer-symbolic", lambda: PrintersPage(self)),
             ("Software Update", "software-update-available-symbolic", lambda: UpdatePage(self)),
@@ -2308,7 +2485,8 @@ class Window(Adw.ApplicationWindow):
 
     def show_page(self, name):
         # `slate-settings update` and `slate-settings software-update` both mean the page.
-        wanted = {"update": "software update", "mouse": "mouse & touchpad", "touchpad": "mouse & touchpad"}.get(
+        wanted = {"update": "software update", "mouse": "mouse & touchpad", "touchpad": "mouse & touchpad",
+                  "date": "date & time", "time": "date & time", "time-zone": "date & time", "date-time": "date & time"}.get(
             name.lower(), name.lower().replace("-", " "))
         i = 0
         while (row := self.listbox.get_row_at_index(i)) is not None:

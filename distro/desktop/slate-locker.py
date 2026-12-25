@@ -487,6 +487,7 @@ class Lock:
     # ---- what else it shows
 
     def show_time(self):
+        time.tzset()        # the time zone may have changed since the last tick (Settings)
         now = time.localtime()
         clock, date = time.strftime("%H:%M", now), time.strftime("%A, %-d %B", now)
         for face in self.faces.values():

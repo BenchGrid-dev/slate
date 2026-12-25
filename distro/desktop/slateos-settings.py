@@ -4,7 +4,7 @@
     slateos-settings show                        what the running system has and offers
     slateos-settings get KEY                     the value in effect (agent-while-locked, lock-while-agent-works,
                                                  automatic-updates, bypass-approvals, codex-sandbox, lock-after,
-                                                 automatic-login)
+                                                 automatic-login, time-zone)
     slateos-settings set input-methods NAME,...  install these input methods ("none": no input method)
     slateos-settings set agents NAME,...         install these agent programs: claude-code, codex ("all": every
                                                  one this release offers; "none": remove them)
@@ -21,10 +21,14 @@
     slateos-settings set automatic-login yes|no  yes: the person's session starts with the computer, without the
                                                  login screen and its password (after a logout the login screen
                                                  is there as always)
+    slateos-settings set time-zone ZONE          the time zone, as in Europe/Berlin or UTC: the clock changes at
+                                                 once, and the system is rebuilt to keep it
 
 The choices live in settings.json next to the system configuration (/etc/slateos, or
 /etc/nixos where there is no /etc/slateos), and the configuration itself wins where it
-sets the same option. Input methods, the agent programs and automatic login are built
+sets the same option (the time zone is the exception: the installer writes one into the
+configuration, and the one chosen here wins over it unless the configuration forces its
+own). Input methods, the agent programs, automatic login and the time zone are built
 into the system (services.slate.settingsFile): `set` rebuilds it, and puts the file back
 the way it was if the rebuild fails. The agent programs are not part of SlateOS's image; the rebuild
 downloads them (Claude Code from Anthropic, Codex from cache.nixos.org), so it needs
@@ -45,6 +49,8 @@ import sys
 # What the running system offers and has, written by the module.
 SYSTEM = "/etc/slate/system-settings.json"
 REBUILD = "/run/current-system/sw/bin/slateos-rebuild"
+ZONEINFO = "/etc/zoneinfo"
+LOCALTIME = "/etc/localtime"
 
 
 def settings_path():
@@ -251,6 +257,72 @@ def set_automatic_login(value):
     print("Done. It holds from the next start of the computer.")
 
 
+def zone_get():
+    """The zone the clock shows: where /etc/localtime points, else UTC."""
+    try:
+        target = os.readlink(LOCALTIME)
+    except OSError:
+        return "UTC"
+    prefix = ZONEINFO + "/"
+    return target[len(prefix):] if target.startswith(prefix) else (system().get("timeZone") or {}).get("zone") or "UTC"
+
+
+def zone_valid(name):
+    """A zone of the time zone database: a name like Europe/Berlin whose file is there."""
+    parts = name.split("/")
+    if not name or name.startswith(("posix/", "right/")) or any(
+            not p or p in (".", "..") or not all(c.isalnum() or c in "_+-" for c in p) for p in parts):
+        return False
+    try:
+        with open(os.path.join(ZONEINFO, name), "rb") as f:
+            return f.read(4) == b"TZif"
+    except OSError:
+        return False
+
+
+def point_localtime(target):
+    """/etc/localtime to `target` (a path, or None for no link), in one step, as the
+    system does it (a link straight into /etc/zoneinfo)."""
+    if target is None:
+        try:
+            os.remove(LOCALTIME)
+        except FileNotFoundError:
+            pass
+        return
+    tmp = LOCALTIME + ".slateos-settings"
+    try:
+        os.remove(tmp)
+    except FileNotFoundError:
+        pass
+    os.symlink(target, tmp)
+    os.replace(tmp, LOCALTIME)
+
+
+def set_time_zone(value):
+    zone = system().get("timeZone")
+    if not zone or not zone.get("choice"):
+        fail("the time zone is not chosen here: this system's configuration forces one (time.timeZone with "
+             "lib.mkForce), reads no settings.json (services.slate.settingsFile), or comes from a SlateOS "
+             "before 0.3.6", 2)
+    if not zone_valid(value):
+        fail(f"unknown time zone {value} (a name of the time zone database, as in Europe/Berlin, America/New_York or UTC)", 2)
+    try:
+        before = os.readlink(LOCALTIME)
+    except OSError:
+        before = None
+    # The clock changes now; the rebuild makes it hold after a restart and an update.
+    point_localtime(f"{ZONEINFO}/{value}")
+    try:
+        rebuild_with("timeZone", value, f"time zone {value}")
+    except SystemExit:
+        point_localtime(before)
+        raise
+    if (system().get("timeZone") or {}).get("zone") != value:
+        fail("the system did not take the zone: its configuration does not read settings.json "
+             "(services.slate.settingsFile)", 3)
+    print("Done.")
+
+
 def rebuild_with(key, value, what):
     """Write one choice the system is built from, and build the system with it; a
     rebuild that fails leaves settings.json as it was."""
@@ -283,6 +355,7 @@ def main():
         effective.update({name: guard_get(name) for name in GUARDS})
         effective["lock-after"] = lock_after_get()
         effective["automatic-login"] = login_get()
+        effective["time-zone"] = zone_get()
         print(json.dumps({"file": settings_path(), **system(), "effective": effective}, indent=2))
         return
     if args[0] == "get" and len(args) == 2 and args[1] == "automatic-updates":
@@ -300,8 +373,11 @@ def main():
     if args[0] == "get" and len(args) == 2 and args[1] == "automatic-login":
         print(login_get())
         return
+    if args[0] == "get" and len(args) == 2 and args[1] == "time-zone":
+        print(zone_get())
+        return
     if args[0] == "set" and len(args) == 3 and (args[1] in ("input-methods", "agents", "automatic-updates", "lock-after",
-                                                            "automatic-login")
+                                                            "automatic-login", "time-zone")
                                                or args[1] in AGENT or args[1] in GUARDS):
         if os.geteuid() != 0:
             fail("needs root: sudo slateos-settings set ...")
@@ -315,6 +391,8 @@ def main():
             lock_after_set(args[2])
         elif args[1] == "automatic-login":
             set_automatic_login(args[2])
+        elif args[1] == "time-zone":
+            set_time_zone(args[2])
         elif args[1] in GUARDS:
             guard_set(args[1], args[2])
         else:

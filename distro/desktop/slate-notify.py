@@ -232,6 +232,7 @@ def card(note, on_close, on_click, on_action, when=False):
     head.append(Gtk.Label(label=note.app or "Notification", xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
                           max_width_chars=24, css_classes=["app"]))
     if when:
+        time.tzset()    # in the zone the clock shows now (Settings may have changed it)
         head.append(Gtk.Label(label=time.strftime("%H:%M", time.localtime(note.time)), css_classes=["when"]))
     buttons = []
     for key, label in note.actions:

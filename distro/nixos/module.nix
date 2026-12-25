@@ -3,7 +3,7 @@
 #   services.slate.enable = true;
 #   services.slate.loginShellUsers = [ "alice" ];
 { self }:
-{ config, lib, pkgs, ... }:
+{ config, options, lib, pkgs, ... }:
 let
   cfg = config.services.slate;
   pkg = cfg.package;
@@ -622,6 +622,11 @@ let
   settingsFromFile =
     if cfg.settingsFile != null && builtins.pathExists cfg.settingsFile
     then lib.importJSON cfg.settingsFile else { };
+  # The time zone chosen in Settings, Date & Time. It wins over a plain `time.timeZone`
+  # in the configuration, which is where the installer wrote the zone chosen at
+  # installation; a configuration that means to fix the zone uses lib.mkForce.
+  timeZoneFromSettings = settingsFromFile.timeZone or null;
+  timeZonePriority = 90;
   # The session menu: right click on the panel's diamond, or Super+Escape.
   # Before logging out, restarting or shutting down it asks every window to close, as a
   # person closing them would: apps save their state and ask about unsaved work, and none
@@ -979,7 +984,9 @@ in
         The JSON file where Settings (through `slateos-settings`) keeps the system-wide
         choices it makes for the person: `inputMethods`, the default of
         `desktop.inputMethods`, and `agents`, the default of `agents`. A value the
-        configuration sets wins. A flake in /etc/slateos can set this to
+        configuration sets wins. The exception is `timeZone`, which wins over a plain
+        `time.timeZone` (the installer writes one); `lib.mkForce` in the configuration
+        wins over it. A flake in /etc/slateos can set this to
         `./settings.json`.
       '';
     };
@@ -1135,6 +1142,7 @@ in
       BUG_REPORT_URL = "https://github.com/BenchGrid-dev/slate/issues";
     };
     networking.hostName = lib.mkDefault "slateos";
+    time.timeZone = lib.mkIf (timeZoneFromSettings != null) (lib.mkOverride timeZonePriority timeZoneFromSettings);
     # NixOS's own manual is rebuilt whenever an option changes anywhere, on the person's
     # machine: minutes at every installation and upgrade, for a book about another
     # system's options. SlateOS's documentation is its own (the agent's OS Skills).
@@ -1405,6 +1413,12 @@ in
           user = cfg.desktop.autologinUser;
           choice = cfg.desktop.enable && cfg.desktop.autologin == null && cfg.settingsFile != null
             && cfg.desktop.autologinUser != null;
+        };
+        # The time zone, and whether Settings may change it (`set` rebuilds): not where
+        # the configuration forces one, nor without a settings file.
+        timeZone = {
+          zone = config.time.timeZone;
+          choice = cfg.settingsFile != null && options.time.timeZone.highestPrio >= timeZonePriority;
         };
         # Null: settings.json decides at run time (slate-desktop, slate-idle).
         agent = {

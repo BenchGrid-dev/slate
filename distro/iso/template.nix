@@ -35,6 +35,8 @@ in
 
   networking.hostName = "@HOST@";
   networking.networkmanager.enable = true;
+  # The zone chosen at installation. Settings, Date & Time, chooses another (it keeps
+  # it in settings.json, and that wins over this line).
   time.timeZone = "@TZ@";
   i18n.defaultLocale = "en_US.UTF-8";
 
