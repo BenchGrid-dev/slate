@@ -9,6 +9,12 @@ name: Virtual machine
 # machines go on the same draft. By hand (Actions, Virtual machine, Run workflow) it
 # makes them for a version whose images are released, and attaches them to that release
 # only when asked; otherwise they stay with the run for a few days, to try.
+#
+# x86_64 by default. GitHub's arm runners have no KVM: there QEMU emulates the processor,
+# the aarch64 machine takes some three hours and its check has failed (the desktop came
+# up, the welcome was not on its screen within 40 minutes). The aarch64 one is made on a
+# Mac with Apple silicon instead (HVF, a quarter of an hour; docs/releasing.md); `arches`
+# still asks for it here.
 on:
   workflow_call:
     inputs:
@@ -18,6 +24,9 @@ on:
       attach:
         type: boolean
         default: true
+      arches:
+        type: string
+        default: x86_64
   workflow_dispatch:
     inputs:
       version:
@@ -28,6 +37,11 @@ on:
         description: Attach the virtual machines to that release
         type: boolean
         default: false
+      arches:
+        description: Which (aarch64 is emulated on GitHub's runners, see above)
+        type: choice
+        default: x86_64
+        options: [x86_64, aarch64, both]
 
 permissions:
   contents: write
@@ -37,11 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-latest
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
+        include: ${{ fromJSON(inputs.arches == 'both' && '[{"arch":"x86_64","runner":"ubuntu-latest"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]' || inputs.arches == 'aarch64' && '[{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"x86_64","runner":"ubuntu-latest"}]') }}
     runs-on: ${{ matrix.runner }}
     # Where the runner has no KVM, QEMU emulates the processor: more than an hour.
     timeout-minutes: 240

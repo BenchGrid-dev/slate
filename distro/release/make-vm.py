@@ -37,6 +37,7 @@ minutes; under emulation more than an hour.
 """
 import argparse
 import copy
+import hashlib
 import os
 import platform
 import plistlib
@@ -250,6 +251,35 @@ def package(args):
     return result
 
 
+PART = 1900 * 2**20     # as the image's parts: a GitHub release asset may be 2 GiB at most
+
+
+def in_parts(path):
+    """A file too large for a release asset as path.part1, path.part2, ... (what
+    get-vm.sh and the README join again), checked against its .sha256."""
+    if os.path.getsize(path) < 2_000_000_000:
+        return
+    whole = hashlib.sha256()
+    n = 0
+    with open(path, "rb") as f:
+        while True:
+            left = PART
+            block = f.read(min(left, 8 * 2**20))
+            if not block:
+                break
+            n += 1
+            with open(f"{path}.part{n}", "wb") as part:
+                while block:
+                    part.write(block)
+                    whole.update(block)
+                    left -= len(block)
+                    block = f.read(min(left, 8 * 2**20)) if left else b""
+    with open(path + ".sha256") as f:
+        if f.read().split()[0] != whole.hexdigest():
+            raise Failure(f"package: the parts of {path} do not join to the file")
+    log(f"package: {n} parts of {os.path.basename(path)}, for the release (upload the parts and the .sha256)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--iso", required=True, help="the image to install from (slateos-VERSION-ARCH-linux.iso)")
@@ -265,6 +295,8 @@ def main():
     parser.add_argument("--patience", type=float, help="multiply every wait (default 1, or 8 under emulation)")
     parser.add_argument("--skip-check", action="store_true", help="package without booting the disk first")
     parser.add_argument("--quiet", dest="verbose", action="store_false", help="do not print the guest's console")
+    parser.add_argument("--parts", action="store_true", help="also cut a file of 2 GB or more into .part1, .part2, ... "
+                        "for a release (the workflow does that itself)")
     args = parser.parse_args()
 
     name = re.match(r"slateos-(.+)-(x86_64|aarch64)-linux\.iso$", os.path.basename(os.path.realpath(args.iso)))
@@ -304,7 +336,9 @@ def main():
         install(args)
         if not args.skip_check:
             check(args)
-        package(args)
+        result = package(args)
+        if args.parts:
+            in_parts(result)
     except Failure as failure:
         log(f"FAILED: {failure}")
         return 1
