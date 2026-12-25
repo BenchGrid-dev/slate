@@ -124,9 +124,49 @@ Slate 启动官方 **Claude Code** 或 **Codex** CLI，通过其无头运行接�
 
 | 你手头有 | 从这里开始 |
 | --- | --- |
+| 一台 Apple Silicon 的 Mac，或带 KVM 的 Linux，外加十分钟 | [虚拟机](#在虚拟机里体验-slateos)：系统已经装好，只需要连接 Agent。 |
 | 一台可以交给 SlateOS 的虚拟机或 PC | [镜像](#从镜像安装-slateos)：启动后就是桌面，从桌面里安装。 |
 | 一套 NixOS 系统 | [flake 模块](#在-nixos-系统上启用-slateos)。 |
 | Linux 或 macOS，以及 Rust 工具链 | [只体验 shell，从源码构建](#从源码体验-shell)。 |
+
+### 在虚拟机里体验 SlateOS
+
+每个 release 还附带一份装在虚拟磁盘上的 SlateOS：启动就是桌面。它由该 release 自己的安装器从镜像装出来，和正常安装得到的系统一致，只有三处为体验做了调整：开机自动登录；不带可再发行固件（虚拟机里没有需要固件的硬件）；还没有 Agent 程序。
+
+| 你的电脑 | 下载 | 用什么启动 |
+| --- | --- | --- |
+| Apple Silicon 的 Mac | `slateos-0.3.5-aarch64-utm.zip` | [UTM](https://mac.getutm.app/) 4 或更新版本 |
+| 带 KVM 的 Linux PC（x86_64） | `slateos-0.3.5-x86_64.qcow2` | QEMU，或使用 UEFI 固件的 virt-manager |
+
+在终端里执行一行命令，就会从最新的 release 下载适合这台电脑的版本并校验；在 Mac 上还会直接用 UTM 打开：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/BenchGrid-dev/slate/main/distro/release/get-vm.sh | sh
+```
+
+也可以手动：
+
+1. 下载文件和对应的 `.sha256`。如果 release 里是两部分（`.part1`、`.part2`，因为 release 的单个文件不能超过 2 GiB），先合并，方法和下面的镜像相同：
+
+   ```sh
+   cat slateos-0.3.5-aarch64-utm.zip.part1 slateos-0.3.5-aarch64-utm.zip.part2 > slateos-0.3.5-aarch64-utm.zip
+   shasum -a 256 -c slateos-0.3.5-aarch64-utm.zip.sha256    # Linux：sha256sum -c
+   ```
+
+2. Mac 上打开 zip（访达会解压），双击 `SlateOS.utm`，UTM 会把它加进列表，点播放键启动。Linux 上用 UEFI 固件和 virtio 显示启动这个磁盘，例如：
+
+   ```sh
+   qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 4G \
+     -bios /usr/share/ovmf/OVMF.fd -vga none -device virtio-vga -display gtk \
+     -device qemu-xhci -device usb-tablet -nic user,model=virtio-net-pci \
+     -drive file=slateos-0.3.5-x86_64.qcow2,if=virtio
+   ```
+
+   （固件路径因发行版而异，来自 `ovmf` 或 `edk2-ovmf` 包。）virt-manager 中选择导入已有磁盘镜像，启动前在 Overview 的 Firmware 里选 UEFI。
+
+启动后，桌面以用户 `slate` 登录，密码是 `slate`：锁屏、`sudo` 和下载 Agent 程序时会用到。在终端里用 `passwd` 修改。欢迎界面会询问 Agent 如何连接模型（Claude 订阅、ChatGPT 订阅或 API key），并下载对应的程序。
+
+虚拟机有 4 GB 内存，可在 UTM 的设置里调大（Firefox 和 Agent 同时运行时 6 GB 更从容），磁盘随使用增长，最大 64 GB。虚拟机和安装好的系统一样会自动更新（[软件更新](docs/software-update.md)）。时钟显示 UTC：SlateOS 0.3.5 没有时区设置；下一个版本会在设置里加上（Date & Time），虚拟机更新后就有。
 
 ### 从镜像安装 SlateOS
 

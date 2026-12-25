@@ -124,9 +124,49 @@ The desktop prompt streams activity, presents supported approval requests as but
 
 | You have | Start with |
 | --- | --- |
+| A Mac with Apple Silicon, or Linux with KVM, and ten minutes | [The virtual machine](#try-slateos-in-a-virtual-machine): SlateOS installed already, nothing to set up but the agent. |
 | A virtual machine or a PC to give to SlateOS | [The image](#install-slateos-from-the-image): it starts into the desktop, and you install from there. |
 | A NixOS system | [The flake module](#add-slateos-to-a-nixos-system). |
 | Linux or macOS and a Rust toolchain | [The shell alone, from source](#try-the-shell-from-source). |
+
+### Try SlateOS in a virtual machine
+
+Each release also carries SlateOS installed on a virtual disk: start it and the desktop is there. The release's own installer made it from the image, so it is the system an installation makes, with three differences for trying it: the session starts with the machine (automatic login), the redistributable firmware is left out (a virtual machine has no hardware that needs it), and there is no agent program yet.
+
+| Your computer | Download | Start it with |
+| --- | --- | --- |
+| A Mac with Apple Silicon | `slateos-0.3.5-aarch64-utm.zip` | [UTM](https://mac.getutm.app/) 4 or later |
+| A PC with Linux and KVM (x86_64) | `slateos-0.3.5-x86_64.qcow2` | QEMU, or virt-manager with UEFI firmware |
+
+One line in a terminal downloads the one for your computer from the latest release, checks it and, on a Mac, opens it in UTM:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/BenchGrid-dev/slate/main/distro/release/get-vm.sh | sh
+```
+
+Or by hand:
+
+1. Download it and its `.sha256`. Where the release has it in two parts (`.part1`, `.part2`: a release file may not be larger than 2 GiB), join them first, as for the image below:
+
+   ```sh
+   cat slateos-0.3.5-aarch64-utm.zip.part1 slateos-0.3.5-aarch64-utm.zip.part2 > slateos-0.3.5-aarch64-utm.zip
+   shasum -a 256 -c slateos-0.3.5-aarch64-utm.zip.sha256    # Linux: sha256sum -c
+   ```
+
+2. On a Mac, open the zip (Finder unpacks it) and double-click `SlateOS.utm`: UTM adds it to its list. Press its play button. On Linux, start the disk with UEFI firmware and a virtio display, for example:
+
+   ```sh
+   qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 4G \
+     -bios /usr/share/ovmf/OVMF.fd -vga none -device virtio-vga -display gtk \
+     -device qemu-xhci -device usb-tablet -nic user,model=virtio-net-pci \
+     -drive file=slateos-0.3.5-x86_64.qcow2,if=virtio
+   ```
+
+   (The firmware's path depends on the distribution: the `ovmf` or `edk2-ovmf` package.) In virt-manager: import an existing disk image, and before it starts choose UEFI under Overview, Firmware.
+
+Once it runs, the desktop is the user `slate`'s, whose password is `slate`: the lock screen, `sudo` and the download of the agent's program ask for it. Change it with `passwd` in a terminal. The welcome asks how the agent reaches a model (a Claude subscription, a ChatGPT subscription or an API key) and downloads the program that needs.
+
+The machine has 4 GB of memory, which UTM's settings for it can raise (Firefox and the agent at once run better with 6 GB), and a disk that grows up to 64 GB as it fills. The virtual machine updates itself like an installed system ([software update](docs/software-update.md)). Its clock shows UTC: SlateOS 0.3.5 has no setting for the time zone; the next release adds one (Settings, Date & Time), and the machine gets it with that update.
 
 ### Install SlateOS from the image
 
