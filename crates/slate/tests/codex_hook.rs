@@ -25,12 +25,20 @@ fn hook(sock: &Path, task: Option<&str>) -> String {
         "permission_mode": "bypassPermissions", "tool_name": "Bash",
         "tool_input": {"command": "cat ~/.ssh/id_ed25519"}, "tool_use_id": "exec-1"
     });
-    child
+    // Without a task the hook answers without reading the call, and may be gone before
+    // it is written: a broken pipe then is no failure.
+    if let Err(e) = child
         .stdin
         .take()
         .unwrap()
         .write_all(call.to_string().as_bytes())
-        .unwrap();
+    {
+        assert_eq!(
+            e.kind(),
+            std::io::ErrorKind::BrokenPipe,
+            "writing the call: {e}"
+        );
+    }
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "the hook itself must not fail");
     String::from_utf8(out.stdout).unwrap()
