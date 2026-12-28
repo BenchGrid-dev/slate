@@ -803,6 +803,67 @@ let
       ++ lib.optionals (cfg.desktop.apps == "full") [ "thunderbird.desktop" "writer.desktop" ]
       ++ [ "org.xfce.mousepad.desktop" "io.github.kolunmi.Bazaar.desktop" "slate-settings.desktop" "slate:slate" ];
   });
+  # The splash while the computer starts and stops (Plymouth): the logo of the boot menu
+  # on its colour, Plymouth's own spinner below it, and in its place the field for an
+  # encrypted disk's passphrase. Plymouth's two-step, as its spinner theme, whose
+  # pictures (spinner, field, lock) these are; not the firmware's logo (a virtual
+  # machine's is the firmware's own).
+  plymouthTheme = pkgs.runCommand "slateos-plymouth-theme" { } ''
+    dir=$out/share/plymouth/themes/slateos
+    mkdir -p $dir
+    for f in ${config.boot.plymouth.package}/share/plymouth/themes/spinner/*.png; do
+      case "$(basename "$f")" in
+        watermark.png|bgrt-fallback.png|emblem-warning.png) ;;
+        *) cp "$f" $dir/ ;;
+      esac
+    done
+    cp ${../iso/grub-theme/logo.png} $dir/watermark.png
+    cat > $dir/slateos.plymouth <<EOF
+    [Plymouth Theme]
+    Name=SlateOS
+    Description=The SlateOS logo and a spinner
+    ModuleName=two-step
+
+    [two-step]
+    Font=Inter Variable, 12
+    TitleFont=Inter Variable, 22
+    ImageDir=$dir
+    WatermarkHorizontalAlignment=.5
+    WatermarkVerticalAlignment=.42
+    HorizontalAlignment=.5
+    VerticalAlignment=.64
+    DialogHorizontalAlignment=.5
+    DialogVerticalAlignment=.64
+    TitleHorizontalAlignment=.5
+    TitleVerticalAlignment=.64
+    Transition=none
+    TransitionDuration=0.0
+    BackgroundStartColor=0x0b0d18
+    BackgroundEndColor=0x0b0d18
+    ProgressBarBackgroundColor=0x2a2f45
+    ProgressBarForegroundColor=0x7c9cf5
+    MessageBelowAnimation=true
+
+    [boot-up]
+    UseEndAnimation=false
+    UseFirmwareBackground=false
+
+    [shutdown]
+    UseEndAnimation=false
+    UseFirmwareBackground=false
+
+    [reboot]
+    UseEndAnimation=false
+    UseFirmwareBackground=false
+
+    [updates]
+    SuppressMessages=true
+    ProgressBarShowPercentComplete=true
+    UseProgressBar=true
+    Title=Installing Updates...
+    SubTitle=Do not turn off your computer
+    EOF
+  '';
 in
 {
   options.services.slate = {
@@ -1299,7 +1360,24 @@ in
     # ACPI's SPCR table (UTM, QEMU, servers), the kernel otherwise makes that port the
     # only console, and what boot asks (an encrypted disk's passphrase) never reaches
     # the screen: it stayed black until the desktop started.
-    boot.kernelParams = lib.mkIf cfg.desktop.enable [ "console=tty0" ];
+    boot.kernelParams = lib.mkIf cfg.desktop.enable ([ "console=tty0" ]
+      # Under the splash the kernel and systemd say only what goes wrong, and the text
+      # console shows no cursor in the moment between the splash and the login screen.
+      # Plymouth shows only text where the kernel also writes to a serial port, as it
+      # does on the ARM machines above: it is told to leave that port alone.
+      ++ lib.optionals config.boot.plymouth.enable [
+        "quiet" "udev.log_level=3" "rd.udev.log_level=3" "systemd.show_status=auto" "rd.systemd.show_status=auto"
+        "vt.global_cursor_default=0" "plymouth.ignore-serial-consoles"
+      ]);
+    # The splash instead of the lines the kernel and systemd print while the computer
+    # starts (Esc shows them), and the disk's passphrase asked in it.
+    boot.plymouth = lib.mkIf cfg.desktop.enable {
+      enable = lib.mkDefault true;
+      theme = lib.mkDefault "slateos";
+      themePackages = [ plymouthTheme ];
+      font = lib.mkDefault "${pkgs.inter}/share/fonts/truetype/InterVariable.ttf";
+    };
+    boot.consoleLogLevel = lib.mkIf (cfg.desktop.enable && config.boot.plymouth.enable) (lib.mkDefault 3);
     zramSwap.enable = lib.mkIf cfg.desktop.enable (lib.mkDefault true);
     networking.networkmanager.enable = lib.mkIf cfg.desktop.enable (lib.mkDefault true);
     hardware.bluetooth = lib.mkIf cfg.desktop.enable {
@@ -1462,6 +1540,13 @@ in
           lockWhileWorking = cfg.desktop.lockWhileAgentWorks;
         };
       };
+    };
+    # From the splash straight to the login screen (or the session): Plymouth leaves its
+    # last picture on the screen when it ends, until sway draws, instead of the text
+    # console for a moment. (Not greetd ending it, as GDM does: a unit that conflicts
+    # with plymouth-quit is stopped when a rebuild starts that one, session and all.)
+    systemd.services.plymouth-quit = lib.mkIf (cfg.desktop.enable && config.boot.plymouth.enable) {
+      serviceConfig.ExecStart = [ "" "-${config.boot.plymouth.package}/bin/plymouth quit --retain-splash" ];
     };
     # The login screen asks for the password, and after a logout it is there again.
     # Where the person chose it (autologin), their session starts with the computer,

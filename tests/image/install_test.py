@@ -434,6 +434,43 @@ def expected_programs(args):
     return ["claude-code"] if args.live_agent else ["claude-code", "codex"]
 
 
+# The boot splash's background (distro/nixos/module.nix, the boot menu's colour): a
+# screen mostly of it is the splash.
+SPLASH = (0x0B, 0x0D, 0x18)
+
+
+def splash_share(pixels):
+    """How much of the screen is the splash's background, in a sample of its pixels."""
+    hits = total = 0
+    for i in range(0, len(pixels) - 2, 3 * 997):
+        total += 1
+        hits += all(abs(pixels[i + k] - SPLASH[k]) <= 6 for k in range(3))
+    return hits / max(total, 1)
+
+
+def watch_splash(vm, what):
+    """Until the console's login prompt (and a little after it), look at the screen once
+    a second: the splash has to be on it at some point, not the lines of the start."""
+    seen, after = False, None
+    deadline = time.monotonic() + 600 * vm.args.patience
+    while time.monotonic() < deadline:
+        vm._read(1.0)
+        vm.check_running()
+        _, _, pixels = vm.screen()
+        if splash_share(pixels) > 0.6:
+            seen = True
+            vm.screenshot("splash.png")
+            break
+        if after is None and "login: " in vm.buffer[vm.seen:]:
+            after = time.monotonic()
+        if after is not None and time.monotonic() - after > 20 * vm.args.patience:
+            break
+    if not seen:
+        vm.screenshot("no-splash.png")
+        raise Failure(f"boot: {what} started without its splash on the screen")
+    log(f"boot: {what} starts behind its splash")
+
+
 def unlock(vm):
     """Type the disk's passphrase once the boot has stopped to ask for it. Nothing tells
     the outside that it has, so: the screen shows something and has not changed over
@@ -462,7 +499,11 @@ def unlock(vm):
         previous = pixels
         if still >= 3 and typed < 8:
             typed += 1
-            log(f"boot: the screen is still; typing the disk's passphrase (attempt {typed})")
+            if typed == 1 and splash_share(pixels) < 0.6:
+                vm.screenshot("passphrase-prompt-1.png")
+                raise Failure("boot: the disk's passphrase is not asked in the splash (passphrase-prompt-1.png)")
+            log(f"boot: the screen is still; typing the disk's passphrase (attempt {typed})"
+                + (", asked in the splash" if typed == 1 else ""))
             vm.screenshot(f"passphrase-prompt-{typed}.png")
             vm.type_keys(PASSPHRASE + "\n")
             still = 0
@@ -470,10 +511,14 @@ def unlock(vm):
     raise Failure("boot: the encrypted system did not come up after its passphrase was typed")
 
 
-def login(vm, what="the installed system"):
-    """Wait for the login prompt and log in as the new user. Their shell is slash."""
+def login(vm, what="the installed system", splash=False):
+    """Wait for the login prompt and log in as the new user. Their shell is slash. With
+    `splash`, the start has to show the splash (an encrypted disk's passphrase is asked
+    in it)."""
     if vm.args.encrypt:
         unlock(vm)
+    elif splash:
+        watch_splash(vm, what)
     vm.expect(r"login: ", 600, f"{what}'s login prompt")
     log(f"boot: {what} is up; logging in as the new user")
     vm.send(f"{USER}\n")
@@ -486,7 +531,7 @@ def boot(args):
     """Boot the installed disk without the image and check the desktop."""
     vm = Machine(args, "boot", with_image=False)
     try:
-        login(vm)
+        login(vm, splash=True)
         desktop_login(vm)
         # The login shell is slash: `!` hands a line to the real shell. slash shows the
         # line as it is typed, so nothing a check looks for is spelled out in it.
