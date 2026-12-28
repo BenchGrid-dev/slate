@@ -4,7 +4,7 @@
     slateos-settings show                        what the running system has and offers
     slateos-settings get KEY                     the value in effect (agent-while-locked, lock-while-agent-works,
                                                  automatic-updates, bypass-approvals, codex-sandbox, lock-after,
-                                                 automatic-login, time-zone)
+                                                 automatic-login, time-zone, time-zone-automatic)
     slateos-settings set input-methods NAME,...  install these input methods ("none": no input method)
     slateos-settings set agents NAME,...         install these agent programs: claude-code, codex ("all": every
                                                  one this release offers; "none": remove them)
@@ -22,7 +22,9 @@
                                                  login screen and its password (after a logout the login screen
                                                  is there as always)
     slateos-settings set time-zone ZONE          the time zone, as in Europe/Berlin or UTC: the clock changes at
-                                                 once, and the system is rebuilt to keep it
+                                                 once, and the system is rebuilt to keep it; "automatic": the
+                                                 zone of where the computer is (by its internet address, from
+                                                 beaconDB), as it changes
 
 The choices live in settings.json next to the system configuration (/etc/slateos, or
 /etc/nixos where there is no /etc/slateos), and the configuration itself wins where it
@@ -257,14 +259,28 @@ def set_automatic_login(value):
     print("Done. It holds from the next start of the computer.")
 
 
+AUTOMATIC = "automatic"
+
+
+def zone_of_link(target):
+    """The zone a link to the time zone database names: /etc/zoneinfo/Asia/Shanghai as
+    NixOS makes it, ../etc/zoneinfo/Asia/Shanghai as timedated does; None for another."""
+    path = os.path.normpath(os.path.join(os.path.dirname(LOCALTIME), target))
+    _, found, zone = path.partition("/zoneinfo/")
+    return zone if found and zone else None
+
+
 def zone_get():
     """The zone the clock shows: where /etc/localtime points, else UTC."""
     try:
-        target = os.readlink(LOCALTIME)
+        zone = zone_of_link(os.readlink(LOCALTIME))
     except OSError:
         return "UTC"
-    prefix = ZONEINFO + "/"
-    return target[len(prefix):] if target.startswith(prefix) else (system().get("timeZone") or {}).get("zone") or "UTC"
+    return zone or (system().get("timeZone") or {}).get("zone") or "UTC"
+
+
+def zone_automatic():
+    return "yes" if (system().get("timeZone") or {}).get("automatic") else "no"
 
 
 def zone_valid(name):
@@ -304,19 +320,35 @@ def set_time_zone(value):
         fail("the time zone is not chosen here: this system's configuration forces one (time.timeZone with "
              "lib.mkForce), reads no settings.json (services.slate.settingsFile), or comes from a SlateOS "
              "before 0.3.6", 2)
-    if not zone_valid(value):
-        fail(f"unknown time zone {value} (a name of the time zone database, as in Europe/Berlin, America/New_York or UTC)", 2)
+    automatic = value == AUTOMATIC
+    if not automatic and not zone_valid(value):
+        fail(f"unknown time zone {value} (a name of the time zone database, as in Europe/Berlin, America/New_York "
+             f"or UTC; or {AUTOMATIC})", 2)
     try:
         before = os.readlink(LOCALTIME)
     except OSError:
         before = None
-    # The clock changes now; the rebuild makes it hold after a restart and an update.
-    point_localtime(f"{ZONEINFO}/{value}")
+    if not automatic:
+        # The clock changes now; the rebuild makes it hold after a restart and an update.
+        point_localtime(f"{ZONEINFO}/{value}")
     try:
-        rebuild_with("timeZone", value, f"time zone {value}")
+        rebuild_with("timeZone", value, "time zone set automatically" if automatic else f"time zone {value}")
     except SystemExit:
         point_localtime(before)
         raise
+    if automatic:
+        # The configuration has no zone now, and NixOS took its link away: the clock keeps
+        # the zone it had until the computer's location is known (unless that was quicker).
+        if before is not None:
+            try:
+                os.symlink(before, LOCALTIME)
+            except FileExistsError:
+                pass
+        if not (system().get("timeZone") or {}).get("automatic"):
+            fail("the system did not take the choice: its configuration does not read settings.json "
+                 "(services.slate.settingsFile)", 3)
+        print("Done. The zone follows where the computer is, once it is online.")
+        return
     if (system().get("timeZone") or {}).get("zone") != value:
         fail("the system did not take the zone: its configuration does not read settings.json "
              "(services.slate.settingsFile)", 3)
@@ -356,6 +388,7 @@ def main():
         effective["lock-after"] = lock_after_get()
         effective["automatic-login"] = login_get()
         effective["time-zone"] = zone_get()
+        effective["time-zone-automatic"] = zone_automatic()
         print(json.dumps({"file": settings_path(), **system(), "effective": effective}, indent=2))
         return
     if args[0] == "get" and len(args) == 2 and args[1] == "automatic-updates":
@@ -375,6 +408,9 @@ def main():
         return
     if args[0] == "get" and len(args) == 2 and args[1] == "time-zone":
         print(zone_get())
+        return
+    if args[0] == "get" and len(args) == 2 and args[1] == "time-zone-automatic":
+        print(zone_automatic())
         return
     if args[0] == "set" and len(args) == 3 and (args[1] in ("input-methods", "agents", "automatic-updates", "lock-after",
                                                             "automatic-login", "time-zone")

@@ -304,6 +304,8 @@ class Installer(Adw.ApplicationWindow):
         self.net_spinner.set_visible(False)
         ok, conns = (False, []) if isinstance(result, Exception) else result
         self.online = ok
+        if ok:
+            self.locate_zone()
         through = " and ".join(f"Wi-Fi “{name}”" if kind == "wifi" else f"the network cable ({name})" for kind, name in conns)
         if ok:
             self.set_offline(False)
@@ -444,6 +446,20 @@ class Installer(Adw.ApplicationWindow):
         self.zone_row.set_search_match_mode(Gtk.StringFilterMatchMode.SUBSTRING)
         cur = current_zone()
         self.zone_row.set_selected(self.zones.index(cur) if cur in self.zones else 0)
+        # A zone chosen here is not replaced by the one looked up.
+        self.zone_chosen = False
+        self.zone_located = False
+        self.zone_locating = False
+        self.zone_row.connect("notify::selected", lambda *_: setattr(self, "zone_chosen", not self.zone_locating))
+        # Set automatically (beaconDB, as Settings, Date & Time does it): the installed
+        # system follows where it is; this zone is where it starts.
+        self.zone_auto_row = Adw.SwitchRow(
+            title="Set automatically",
+            subtitle="The zone of where the computer is, when it is online. beaconDB finds it from the internet "
+                     "address, so a VPN can move it. Until then, the zone below.",
+            active=True)
+        self.zone_auto_row.connect("notify::active", lambda *_: self.locate_zone())
+        where.add(self.zone_auto_row)
         where.add(self.zone_row)
         page.add(where)
 
@@ -616,6 +632,30 @@ class Installer(Adw.ApplicationWindow):
     def zone(self):
         return self.zones[self.zone_row.get_selected()]
 
+    def locate_zone(self):
+        """Once online, with the time zone set automatically: the live session finds its
+        zone as the installed system will (automatic-timezoned, which the image has but
+        does not start unasked), and the row starts at it, unless one was chosen."""
+        if (not self.online or not hasattr(self, "zone_auto_row") or self.zone_located or self.zone_chosen
+                or not self.zone_auto_row.get_active()):
+            return
+        self.zone_located = True
+        slate_network.in_thread(
+            lambda: subprocess.run(["sudo", "-n", "systemctl", "start", "automatic-timezoned.service"], capture_output=True),
+            lambda _: None)
+        GLib.timeout_add_seconds(3, self.follow_zone)
+
+    def follow_zone(self):
+        """The row follows the live session's zone until one is chosen."""
+        if self.zone_chosen:
+            return False
+        zone = current_zone()
+        if self.zone_auto_row.get_active() and zone in self.zones and zone != self.zone():
+            self.zone_locating = True
+            self.zone_row.set_selected(self.zones.index(zone))
+            self.zone_locating = False
+        return True
+
     def apps(self):
         return "full" if self.full_check.get_active() else "minimal"
 
@@ -630,7 +670,7 @@ class Installer(Adw.ApplicationWindow):
             ("Agent", "None yet: its programs are downloaded. SlateOS offers that when it first starts with the internet; until then it cannot answer."
              if self.offline else self.agent.summary() if self.agent.complete
              else "Not connected. SlateOS cannot answer until you connect an agent, in the welcome at the first start or in Settings, AI."),
-            ("Time zone", self.zone()),
+            ("Time zone", f"{self.zone()}, then set automatically" if self.zone_auto_row.get_active() else self.zone()),
             ("Applications", "Everyday apps (downloaded during the installation)" if self.apps() == "full" else "Minimal"),
             ("Disk encryption", "On" if self.encrypt_row.get_active() else "Off"),
         ]
@@ -696,6 +736,8 @@ class Installer(Adw.ApplicationWindow):
             "--disk", self.disk(), "--user", self.user_row.get_text().strip(), "--host", self.host_row.get_text().strip(),
             "--tz", self.zone(), "--apps", self.apps(), "--password-hash", pw_hash, "--yes",
         ]
+        if self.zone_auto_row.get_active():
+            cmd += ["--automatic-time-zone"]
         self.passfile = None
         if self.encrypt_row.get_active():
             fd, self.passfile = tempfile.mkstemp(prefix="slateos-pass-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)

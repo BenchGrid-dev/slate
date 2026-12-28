@@ -394,6 +394,10 @@ def install(args):
             vm.run(f"printf %s '{PASSPHRASE}' > /tmp/passphrase", 30)
             options += " --passphrase-file /tmp/passphrase"
         if args.offline:
+            # As the graphical installer does unless told otherwise; without a network the
+            # system it installs must still come from the image alone.
+            options += " --automatic-time-zone"
+        if args.offline:
             # What cannot work says so before the disk is touched: the everyday
             # applications are downloaded, and there is no network.
             status, out = vm.run(f"slateos-install {options.replace('--apps minimal', '--apps full')} 2>&1; echo REFUSED:$?; "
@@ -509,7 +513,8 @@ def boot(args):
             "echo seen=$(slate-desktop windows | tr -d ' \\n' | grep -o '{[^{}]*\"app_id\":\"dev.benchgrid.slate.Welcome\"[^{}]*}' | grep -c 'location\":\"screen')"
         )
         want = expected_programs(args)
-        programs = (r'programs=\{"agents":\[' + ",".join(f'"{name}"' for name in want) + r"\]\}:"
+        programs = (r'programs=\{"agents":\[' + ",".join(f'"{name}"' for name in want) + r"\]"
+                    + (r',"timeZone":"automatic"' if args.offline else "") + r"\}:"
                     + (r"[0-9.]+_\(Claude_Code\)" if "claude-code" in want else "") + ":"
                     + (r"codex\S*[0-9]" if "codex" in want else "$"))
         deadline = time.monotonic() + 300 * args.patience
@@ -625,8 +630,29 @@ ZONE = r"zone=/etc/zoneinfo/Asia/Shanghai:CST:Asia/Shanghai"
 
 
 def time_zone(vm):
-    """The person's choice in Settings, Date & Time: the clock changes at once, and the
-    system is rebuilt with the zone (the update checks that it is kept)."""
+    """The person's choices in Settings, Date & Time: the zone set automatically (found
+    by beaconDB from the machine's internet address, and set through timedated), then
+    one chosen: the clock changes at once, and the system is rebuilt with the zone (the
+    update checks that it is kept)."""
+    log("boot: setting the time zone automatically, as Settings does")
+    status, out = as_root(vm, "time-zone-automatic", ["slateos-settings set time-zone automatic 2>&1 | tail -n 20"], 2400)
+    if status != 0 or "Done." not in out:
+        raise Failure(f"boot: slateos-settings set time-zone automatic exited with {status}:\n{out[-2500:]}")
+    found = ("echo found=$(systemctl is-active automatic-timezoned):"
+             "$(grep -c '\"automatic\":true' /etc/slate/system-settings.json):"
+             "$(journalctl -u automatic-timezoned -o cat | grep -c 'Set timezone to'):$(readlink /etc/localtime)")
+    deadline = time.monotonic() + 180 * vm.args.patience
+    while True:
+        _, now = vm.run(found, 120, prefix="!")
+        located = re.search(r"found=active:1:[1-9]\d*:/etc/zoneinfo/(\S+)", now)
+        if located:
+            break
+        if time.monotonic() > deadline:
+            raise Failure("boot: set automatically, the time zone was not found (automatic-timezoned, geoclue and "
+                          f"beaconDB, then timedated):\n{now[-600:]}")
+        time.sleep(10 * vm.args.patience)
+    log(f"boot: set automatically, the clock shows {located.group(1)} (where this machine's internet address is)")
+
     log("boot: choosing a time zone, as Settings does")
     status, out = as_root(vm, "time-zone", ["slateos-settings set time-zone Asia/Shanghai 2>&1 | tail -n 20"], 2400)
     _, now = vm.run(ZONE_CHECK, 120, prefix="!")

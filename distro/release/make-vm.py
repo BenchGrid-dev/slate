@@ -8,7 +8,8 @@ What a person downloads to try SlateOS without giving it a computer: a disk with
 on it, installed by the image's own installer (`slateos-install`), so that it is what an
 installation makes and no other system. The account is `slate` with the password
 `slate`, the session starts with the machine (automatic login, as Settings, Power can
-choose), and there is no agent program: Claude Code is not SlateOS's to hand on, so at
+choose), the time zone is set automatically (UTC until the machine is first online),
+and there is no agent program: Claude Code is not SlateOS's to hand on, so at
 the first login the welcome asks how the agent reaches a model and downloads what that
 needs, as on any system installed without them.
 
@@ -86,8 +87,10 @@ def install(args):
             raise Failure(f"the live system does not see the target disk:\n{out}")
         log(f"install: {lines[0]}, target disk {disk}; running slateos-install")
         started = time.monotonic()
-        status, out = vm.run(f"slateos-install --disk {disk} --user {USER} --host {HOST} --tz UTC --apps minimal "
-                             f"--agents none --yes --password-hash '{PASSWORD_HASH}' 2>&1", 3000)
+        # The time zone is set automatically: UTC until the machine is online, then that of
+        # where it runs.
+        status, out = vm.run(f"slateos-install --disk {disk} --user {USER} --host {HOST} --tz UTC --automatic-time-zone "
+                             f"--apps minimal --agents none --yes --password-hash '{PASSWORD_HASH}' 2>&1", 3000)
         if status != 0 or "Agent programs: none" not in out:
             raise Failure(f"slateos-install exited with {status}. Its last output:\n{out[-3000:]}")
         log(f"install: installed in {int(time.monotonic() - started)} s; turning on automatic login, leaving out the firmware")
@@ -159,6 +162,7 @@ def check(args):
             ":$(pgrep -u $USER -x sway > /dev/null && echo desktop):end; "
             "echo programs=$(tr -d ' \\n' < /etc/slateos/settings.json):$(command -v claude codex | wc -l); "
             "echo id=$(wc -c < /etc/machine-id); "
+            "echo zone=$(readlink /etc/localtime):end; "
             "echo seen=$(slate-desktop windows | tr -d ' \\n' | grep -o '{[^{}]*\"app_id\":\"dev.benchgrid.slate.Welcome\"[^{}]*}' | grep -c 'location\":\"screen')"
         )
         deadline = time.monotonic() + 300 * work.patience
@@ -169,8 +173,8 @@ def check(args):
                 missing.append("the desktop's services")
             if "screen=:desktop:end" not in out:
                 missing.append("the desktop without the login screen (automatic login)")
-            if not re.search(r'programs=\{"agents":\[\],"automaticLogin":true\}:0', out):
-                missing.append("no agent program, and automatic login, in settings.json")
+            if not re.search(r'programs=\{"agents":\[\],"timeZone":"automatic","automaticLogin":true\}:0', out):
+                missing.append("no agent program, the time zone set automatically and automatic login, in settings.json")
             if "id=33" not in out:
                 missing.append("a machine-id of its own")
             if "seen=1" not in out:
@@ -180,6 +184,8 @@ def check(args):
             if time.monotonic() > deadline:
                 raise Failure("check: the started system lacks " + "; ".join(missing) + f". The checks printed:\n{out}")
             time.sleep(10 * work.patience)
+        zone = re.search(r"zone=\S*zoneinfo/(\S+):end", out)
+        log(f"check: the clock shows {zone.group(1) if zone else 'no zone'} (set automatically: UTC until the location is known)")
         version = re.search(r"SlateOS \S+", out)
         log(f"check: {version.group(0) if version else 'SlateOS'} starts into the desktop by itself, the welcome is open, no agent program")
         time.sleep(5 * work.patience)

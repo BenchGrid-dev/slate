@@ -16,7 +16,7 @@ import (nixpkgs + "/nixos/lib/eval-config.nix") {
   modules = [
     self.nixosModules.default
     hardware
-    ({ modulesPath, ... }: {
+    ({ lib, modulesPath, ... }: {
       imports = [ (modulesPath + "/installer/scan/not-detected.nix") ];
       services.slate = {
         enable = true;
@@ -35,7 +35,10 @@ import (nixpkgs + "/nixos/lib/eval-config.nix") {
       };
       networking.hostName = "slateos";
       networking.networkmanager.enable = true;
-      time.timeZone = "UTC";
+      # The time zone set automatically, as installations do unless told otherwise
+      # (settings.json's "timeZone": "automatic"; template.nix's zone is overruled).
+      time.timeZone = lib.mkOverride 90 null;
+      services.automatic-timezoned.enable = true;
       i18n.defaultLocale = "en_US.UTF-8";
       boot.loader.systemd-boot.enable = true;
       boot.loader.efi.canTouchEfiVariables = true;

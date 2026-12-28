@@ -625,7 +625,12 @@ let
   # The time zone chosen in Settings, Date & Time. It wins over a plain `time.timeZone`
   # in the configuration, which is where the installer wrote the zone chosen at
   # installation; a configuration that means to fix the zone uses lib.mkForce.
+  # "automatic" is the zone of where the computer is: automatic-timezoned asks geoclue,
+  # which asks beaconDB by the computer's internet address, and sets the zone through
+  # timedated whenever it changes. NixOS then leaves /etc/localtime to it (time.timeZone
+  # null), and the zone holds over a restart as timedated left it.
   timeZoneFromSettings = settingsFromFile.timeZone or null;
+  timeZoneAutomatic = timeZoneFromSettings == "automatic";
   timeZonePriority = 90;
   # The session menu: right click on the panel's diamond, or Super+Escape.
   # Before logging out, restarting or shutting down it asks every window to close, as a
@@ -986,7 +991,8 @@ in
         `desktop.inputMethods`, and `agents`, the default of `agents`. A value the
         configuration sets wins. The exception is `timeZone`, which wins over a plain
         `time.timeZone` (the installer writes one); `lib.mkForce` in the configuration
-        wins over it. A flake in /etc/slateos can set this to
+        wins over it. `"timeZone": "automatic"` turns on
+        `services.automatic-timezoned`. A flake in /etc/slateos can set this to
         `./settings.json`.
       '';
     };
@@ -1142,7 +1148,33 @@ in
       BUG_REPORT_URL = "https://github.com/BenchGrid-dev/slate/issues";
     };
     networking.hostName = lib.mkDefault "slateos";
-    time.timeZone = lib.mkIf (timeZoneFromSettings != null) (lib.mkOverride timeZonePriority timeZoneFromSettings);
+    time.timeZone = lib.mkIf (timeZoneFromSettings != null)
+      (lib.mkOverride timeZonePriority (if timeZoneAutomatic then null else timeZoneFromSettings));
+    services.automatic-timezoned.enable = lib.mkIf timeZoneAutomatic true;
+    # The zone needs no more than the internet address: no modem is woken for it
+    # (ModemManager, which also probes serial ports), and the computer does not wait
+    # for the network as it starts (geoclue asks again when the network comes).
+    services.geoclue2 = lib.mkIf config.services.automatic-timezoned.enable {
+      enable3G = lib.mkDefault false;
+      enableCDMA = lib.mkDefault false;
+      enableModemGPS = lib.mkDefault false;
+    };
+    systemd.services.geoclue = lib.mkIf config.services.automatic-timezoned.enable {
+      wants = lib.mkForce [ ];
+      after = lib.mkForce [ ];
+    };
+    # Whenever the computer reaches the internet, geoclue (and automatic-timezoned with
+    # it) asks again where it is: as the computer starts, its first question may come
+    # before the network has a name server, and it does not ask again by itself; after
+    # a journey the computer is elsewhere.
+    networking.networkmanager.dispatcherScripts = lib.mkIf config.services.automatic-timezoned.enable [{
+      type = "basic";
+      source = pkgs.writeShellScript "slateos-locate-again" ''
+        if [ "$2" = connectivity-change ] && [ "$CONNECTIVITY_STATE" = FULL ]; then
+          ${config.systemd.package}/bin/systemctl try-restart geoclue.service
+        fi
+      '';
+    }];
     # NixOS's own manual is rebuilt whenever an option changes anywhere, on the person's
     # machine: minutes at every installation and upgrade, for a book about another
     # system's options. SlateOS's documentation is its own (the agent's OS Skills).
@@ -1414,10 +1446,12 @@ in
           choice = cfg.desktop.enable && cfg.desktop.autologin == null && cfg.settingsFile != null
             && cfg.desktop.autologinUser != null;
         };
-        # The time zone, and whether Settings may change it (`set` rebuilds): not where
-        # the configuration forces one, nor without a settings file.
+        # The time zone (null: not the configuration's, as when it is set automatically),
+        # and whether Settings may change it (`set` rebuilds): not where the
+        # configuration forces one, nor without a settings file.
         timeZone = {
           zone = config.time.timeZone;
+          automatic = config.services.automatic-timezoned.enable;
           choice = cfg.settingsFile != null && options.time.timeZone.highestPrio >= timeZonePriority;
         };
         # Null: settings.json decides at run time (slate-desktop, slate-idle).

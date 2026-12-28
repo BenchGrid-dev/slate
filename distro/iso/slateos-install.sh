@@ -1,6 +1,8 @@
 # slateos-install: put SlateOS on a disk. Run from the live image as root.
 #
 #   sudo slateos-install --disk /dev/nvme0n1 --user alice --host mybox [--tz Europe/Berlin]
+#   --automatic-time-zone  the zone follows where the computer is (from beaconDB, by its
+#                          internet address, whenever it is online); --tz until then
 #   --encrypt              encrypt the disk (LUKS2); its passphrase is asked at every boot
 #   --apps minimal|full    the application set (default full; minimal for small disks)
 #   --home-files DIR       copy DIR's content into the new user's home directory (the
@@ -25,13 +27,14 @@
 # the disk still holds what it held.
 set -euo pipefail
 
-disk="" user="" host="slateos" tz="UTC" dry=0 yes=0 hash="" encrypt=0 passfile="" apps="full" homefiles="" agents="auto"
+disk="" user="" host="slateos" tz="UTC" tzauto=0 dry=0 yes=0 hash="" encrypt=0 passfile="" apps="full" homefiles="" agents="auto"
 while [ $# -gt 0 ]; do
   case "$1" in
     --disk) disk="$2"; shift 2 ;;
     --user) user="$2"; shift 2 ;;
     --host) host="$2"; shift 2 ;;
     --tz) tz="$2"; shift 2 ;;
+    --automatic-time-zone) tzauto=1; shift ;;
     --apps) apps="$2"; shift 2 ;;
     --encrypt) encrypt=1; shift ;;
     --passphrase-file) encrypt=1; passfile="$2"; shift 2 ;;  # scripted; otherwise asked
@@ -44,7 +47,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$disk" ] && [ -n "$user" ] || { echo "usage: slateos-install --disk DEV --user NAME [--host NAME] [--tz ZONE] [--encrypt] [--apps minimal|full] [--agents LIST|none]" >&2; exit 2; }
+[ -n "$disk" ] && [ -n "$user" ] || { echo "usage: slateos-install --disk DEV --user NAME [--host NAME] [--tz ZONE] [--automatic-time-zone] [--encrypt] [--apps minimal|full] [--agents LIST|none]" >&2; exit 2; }
 case "$apps" in minimal|full) ;; *) echo "--apps is minimal or full" >&2; exit 2 ;; esac
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 [ -b "$disk" ] || { echo "$disk is not a block device" >&2; exit 1; }
@@ -88,8 +91,13 @@ if [ "$encrypt" = 1 ]; then
   # SSDs keep their speed: TRIM passes through (it reveals which blocks are free).
   luks='boot.initrd.luks.devices."slateos".allowDiscards = true;'
 fi
-# settings.json: what Settings chooses for the whole system, the agent programs first.
-write_settings() { local dir="$1"; shift; jq -n '{agents: $ARGS.positional}' --args "$@" > "$dir/settings.json"; }
+# settings.json: what Settings chooses for the whole system, the agent programs first,
+# and the time zone where it is set automatically.
+write_settings() {
+  local dir="$1"; shift
+  jq -n --argjson auto "$tzauto" '{agents: $ARGS.positional} + (if $auto == 1 then {timeZone: "automatic"} else {} end)' \
+    --args "$@" > "$dir/settings.json"
+}
 # describe DIR NAME...: the system's description in DIR, all but the scan of the
 # hardware (hardware-configuration.nix): the source, the configuration with the
 # person's answers, and the agent programs.
@@ -304,6 +312,11 @@ fi
 # system is 1000, in the group users (100). (Asking the directory for its owner, as this
 # did before, answers root at this point, and files copied in stayed root's.)
 chown -R 1000:100 "/mnt/home/$user" || true
+# Set automatically, the system has no zone of its own (timedated keeps it): it starts
+# with the one chosen here, until it is online and finds where it is.
+if [ "$tzauto" = 1 ]; then
+  ln -sfn "/etc/zoneinfo/$tz" /mnt/etc/localtime
+fi
 
 echo
 echo "SlateOS is installed. Remove the medium and reboot; the desktop logs in as $user."

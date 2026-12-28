@@ -1953,21 +1953,25 @@ def time_zones():
 
 
 def current_zone():
-    """The zone the clock shows: where /etc/localtime points."""
+    """The zone the clock shows: where /etc/localtime points (straight into /etc/zoneinfo
+    as NixOS makes it, or ../etc/zoneinfo as timedated does)."""
     try:
-        target = os.readlink("/etc/localtime")
+        path = os.path.normpath(os.path.join("/etc", os.readlink("/etc/localtime")))
     except OSError:
         return "UTC"
-    return target[len(ZONEINFO) + 1:] if target.startswith(ZONEINFO + "/") else "UTC"
+    _, found, zone = path.partition("/zoneinfo/")
+    return zone if found and zone else "UTC"
 
 
 class DateTimePage(Page):
     """The time zone of the computer: root's choice (slateos-settings time-zone), built
-    into the system."""
+    into the system; or the zone of where the computer is (automatic-timezoned)."""
 
     def __init__(self, win):
         super().__init__(win)
         tz = system_settings().get("timeZone") or {}
+        self.choice = bool(tz.get("choice"))
+        self.automatic = bool(tz.get("automatic"))
         self.zones = time_zones()
         self.current = current_zone()
         if self.current not in (z for z, _ in self.zones):
@@ -1978,12 +1982,19 @@ class DateTimePage(Page):
         group = Adw.PreferencesGroup(
             title="Time Zone",
             description="The clock in the menu bar and every app show the time of this zone. Changing it needs your "
-                        "password: the clock changes at once, and SlateOS updates the system to keep it, which takes a minute."
-            if tz.get("choice") else
+                        "password, and SlateOS updates the system to keep it, which takes a minute."
+            if self.choice else
             "The clock in the menu bar and every app show the time of this zone. "
             + ("This system's configuration sets it (time.timeZone with lib.mkForce), so it is not changed here."
                if tz else "This system does not let Settings change it."))
         self.page.add(group)
+        self.auto_row = Adw.SwitchRow(
+            title="Set automatically",
+            subtitle="The zone of where the computer is, when it is online. beaconDB finds it from the internet "
+                     "address, so a VPN can move it.")
+        self.auto_row.set_active(self.automatic)
+        self.auto_row.connect("notify::active", lambda *_: self.toggle())
+        group.add(self.auto_row)
         # The zone as the row's subtitle: beside the title it was cut short.
         self.zone_row = Adw.ComboRow(title="Time zone", model=Gtk.StringList.new([label for _, label in self.zones]),
                                      enable_search=True, use_subtitle=True)
@@ -1996,7 +2007,7 @@ class DateTimePage(Page):
         group.add(self.zone_row)
         self.clock = Adw.ActionRow(title="Time")
         group.add(self.clock)
-        self.zone_row.set_sensitive(bool(tz.get("choice")))
+        self.sensitive()
 
         self.progress = Adw.ActionRow(title="", visible=False)
         self.progress.add_prefix(Adw.Spinner())
@@ -2006,31 +2017,87 @@ class DateTimePage(Page):
     def index(self, zone):
         return next((i for i, (z, _) in enumerate(self.zones) if z == zone), 0)
 
+    def name(self, zone):
+        return self.zones[self.index(zone)][1].split(" \u00b7 ")[0] if zone in (z for z, _ in self.zones) else zone
+
+    def sensitive(self):
+        self.auto_row.set_sensitive(self.choice and not self.busy)
+        self.zone_row.set_sensitive(self.choice and not self.busy and not self.automatic)
+
+    def show_zone(self, zone):
+        """The row shows `zone` without that being a choice."""
+        self.current = zone
+        if zone not in (z for z, _ in self.zones):
+            return
+        self.busy, busy = True, self.busy
+        self.zone_row.set_selected(self.index(zone))
+        self.busy = busy
+
     def tick(self):
         time.tzset()        # /etc/localtime may point elsewhere now
         self.clock.set_subtitle(time.strftime("%A %-d %B, %H:%M %Z"))
+        zone = current_zone()
+        if not self.busy and zone != self.current:
+            # Set automatically, or from elsewhere (slateos-settings).
+            self.show_zone(zone)
+            self.clocks_moved()
 
     def clocks_moved(self):
         """The clocks show another zone now: the menu bar's at once, not at its next minute
         (waybar reads the zone when it draws; SIGUSR2 has it draw everything again)."""
-        self.tick()
+        time.tzset()
+        self.clock.set_subtitle(time.strftime("%A %-d %B, %H:%M %Z"))
         for name in ("waybar", ".waybar-wrapped"):
             run(["pkill", "-USR2", "-u", str(os.getuid()), "-x", name])
 
     def choose(self):
         i = self.zone_row.get_selected()
-        if self.busy or i == Gtk.INVALID_LIST_POSITION or self.zones[i][0] == self.current:
+        if self.busy or self.automatic or i == Gtk.INVALID_LIST_POSITION or self.zones[i][0] == self.current:
             return      # the row going back after a change that was not made
-        zone, label = self.zones[i]
-        name = label.split(" \u00b7 ")[0]
+        zone = self.zones[i][0]
+        name = self.name(zone)
+
+        def undo():
+            self.show_zone(self.current)
+
+        def ok():
+            self.current = zone
+            self.toast(f"The time zone is {name}.")
+
+        self.apply(zone, f"To set the time zone to {name}.", "Changing the time zone…", ok, undo)
+
+    def toggle(self):
+        on = self.auto_row.get_active()
+        if self.busy or on == self.automatic:
+            return
+        name = self.name(self.current)
+
+        def undo():
+            self.busy, busy = True, self.busy
+            self.auto_row.set_active(self.automatic)
+            self.busy = busy
+
+        def ok():
+            self.automatic = on
+            self.toast("The time zone follows where the computer is." if on else f"The time zone stays {name}.")
+
+        if on:
+            self.apply("automatic", "To set the time zone automatically, from where the computer is.",
+                       "Setting the time zone automatically…", ok, undo)
+        else:
+            # It keeps the zone it found.
+            self.apply(self.current, f"To keep the time zone at {name}, no longer set automatically.",
+                       "Keeping the time zone…", ok, undo)
+
+    def apply(self, value, why, title, ok, undo):
+        """slateos-settings set time-zone VALUE, with the password, and the rebuild's progress."""
         self.busy = True
-        self.zone_row.set_sensitive(False)
+        self.sensitive()
         self.progress.set_visible(True)
-        self.progress.set_title("Changing the time zone…")
+        self.progress.set_title(title)
         self.progress.set_subtitle("")
-        env = dict(os.environ, SLATE_ASKPASS_TITLE="Settings needs your password",
-                   SLATE_ASKPASS_BODY=f"To set the time zone to {name}.")
-        cmd = ["sudo", "-A", SLATEOS_SETTINGS, "set", "time-zone", zone]
+        env = dict(os.environ, SLATE_ASKPASS_TITLE="Settings needs your password", SLATE_ASKPASS_BODY=why)
+        cmd = ["sudo", "-A", SLATEOS_SETTINGS, "set", "time-zone", value]
         moved = [False]
 
         def work():
@@ -2039,10 +2106,12 @@ class DateTimePage(Page):
             for line in p.stdout:
                 tail = (tail + [line.rstrip()])[-8:]
                 if line.startswith("Updating the system"):
-                    # The clock has changed; what follows keeps it.
-                    moved[0] = True
-                    GLib.idle_add(self.clocks_moved)
-                    GLib.idle_add(self.progress.set_title, "Keeping it: updating the system…")
+                    if value != "automatic":
+                        # The clock has changed; what follows keeps it.
+                        moved[0] = True
+                        GLib.idle_add(self.clocks_moved)
+                    GLib.idle_add(self.progress.set_title, "Updating the system…" if value == "automatic"
+                                  else "Keeping it: updating the system…")
                 short = progress_line(line)
                 if short:
                     GLib.idle_add(self.progress.set_subtitle, short)
@@ -2051,13 +2120,10 @@ class DateTimePage(Page):
         def done(res):
             code, tail = (1, [str(res)]) if isinstance(res, Exception) else res
             self.progress.set_visible(False)
-            self.busy = False
-            self.zone_row.set_sensitive(True)
             if code == 0:
-                self.current = zone
-                self.toast(f"The time zone is {name}.")
+                ok()
             else:
-                self.zone_row.set_selected(self.index(self.current))
+                undo()
                 if moved[0]:
                     self.clocks_moved()     # back to the zone it was
                 if tail and all(t.startswith("sudo:") for t in tail if t.strip()):
@@ -2066,6 +2132,8 @@ class DateTimePage(Page):
                     err = Adw.AlertDialog(heading="The time zone was not changed", body="\n".join(tail[-5:]))
                     err.add_response("ok", "OK")
                     err.present(self.win)
+            self.busy = False
+            self.sensitive()
             self.tick()
 
         in_thread(work, done)

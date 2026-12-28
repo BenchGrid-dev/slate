@@ -154,6 +154,11 @@ in
     open Install SlateOS there, or run: sudo slateos-install --help
   '';
   isoImage.squashfsCompression = "zstd -Xcompression-level 6";
+  # The live session's clock follows where the computer is once the installer's "Set
+  # automatically" asks for it (it starts the service, which nothing else starts), as
+  # the installed system's will.
+  services.automatic-timezoned.enable = true;
+  systemd.services.automatic-timezoned.wantedBy = lib.mkForce [ ];
 
   # The desktop, as installed systems get it; the live user needs no password.
   services.slate = {
