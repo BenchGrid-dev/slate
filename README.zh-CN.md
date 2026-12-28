@@ -41,7 +41,7 @@
 
 本仓库同时包含 Slate 运行时与 SlateOS 桌面配置。你可以先体验对话式 shell，也可以部署完整桌面。
 
-> **项目状态：** Pre-alpha · 当前版本 **0.3.5**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，真机上目前只在一台 PC 上装成过。当前能力边界见[项目状态](#项目状态)。
+> **项目状态：** Pre-alpha · 当前版本 **0.3.6**。核心流程已在开发环境中端到端跑通，硬件与应用兼容性仍在扩展；live 镜像可通过图形安装器安装 SlateOS，已在虚拟机（x86_64 与 aarch64）中测试，真机上目前只在一台 PC 上装成过。当前能力边界见[项目状态](#项目状态)。
 
 ## 界面一览
 
@@ -135,8 +135,8 @@ Slate 启动官方 **Claude Code** 或 **Codex** CLI，通过其无头运行接�
 
 | 你的电脑 | 下载 | 用什么启动 |
 | --- | --- | --- |
-| Apple Silicon 的 Mac | `slateos-0.3.5-aarch64-utm.zip` | [UTM](https://mac.getutm.app/) 4 或更新版本 |
-| 带 KVM 的 Linux PC（x86_64） | `slateos-0.3.5-x86_64.qcow2` | QEMU，或使用 UEFI 固件的 virt-manager |
+| Apple Silicon 的 Mac | `slateos-0.3.6-aarch64-utm.zip` | [UTM](https://mac.getutm.app/) 4 或更新版本 |
+| 带 KVM 的 Linux PC（x86_64） | `slateos-0.3.6-x86_64.qcow2` | QEMU，或使用 UEFI 固件的 virt-manager |
 
 在终端里执行一行命令，就会从最新的 release 下载适合这台电脑的版本并校验；在 Mac 上还会直接用 UTM 打开：
 
@@ -149,8 +149,8 @@ curl -fsSL https://raw.githubusercontent.com/BenchGrid-dev/slate/main/distro/rel
 1. 下载文件和对应的 `.sha256`。如果 release 里是两部分（`.part1`、`.part2`，因为 release 的单个文件不能超过 2 GiB），先合并，方法和下面的镜像相同：
 
    ```sh
-   cat slateos-0.3.5-aarch64-utm.zip.part1 slateos-0.3.5-aarch64-utm.zip.part2 > slateos-0.3.5-aarch64-utm.zip
-   shasum -a 256 -c slateos-0.3.5-aarch64-utm.zip.sha256    # Linux：sha256sum -c
+   cat slateos-0.3.6-aarch64-utm.zip.part1 slateos-0.3.6-aarch64-utm.zip.part2 > slateos-0.3.6-aarch64-utm.zip
+   shasum -a 256 -c slateos-0.3.6-aarch64-utm.zip.sha256    # Linux：sha256sum -c
    ```
 
 2. Mac 上打开 zip（访达会解压），双击 `SlateOS.utm`，UTM 会把它加进列表，点播放键启动。Linux 上用 UEFI 固件和 virtio 显示启动这个磁盘，例如：
@@ -159,14 +159,14 @@ curl -fsSL https://raw.githubusercontent.com/BenchGrid-dev/slate/main/distro/rel
    qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 4G \
      -bios /usr/share/ovmf/OVMF.fd -vga none -device virtio-vga -display gtk \
      -device qemu-xhci -device usb-tablet -nic user,model=virtio-net-pci \
-     -drive file=slateos-0.3.5-x86_64.qcow2,if=virtio
+     -drive file=slateos-0.3.6-x86_64.qcow2,if=virtio
    ```
 
    （固件路径因发行版而异，来自 `ovmf` 或 `edk2-ovmf` 包。）virt-manager 中选择导入已有磁盘镜像，启动前在 Overview 的 Firmware 里选 UEFI。
 
 启动后，桌面以用户 `slate` 登录，密码是 `slate`：锁屏、`sudo` 和下载 Agent 程序时会用到。在终端里用 `passwd` 修改。欢迎界面会询问 Agent 如何连接模型（Claude 订阅、ChatGPT 订阅或 API key），并下载对应的程序。
 
-虚拟机有 4 GB 内存，可在 UTM 的设置里调大（Firefox 和 Agent 同时运行时 6 GB 更从容），磁盘随使用增长，最大 64 GB。虚拟机和安装好的系统一样会自动更新（[软件更新](docs/software-update.md)）。时钟显示 UTC：SlateOS 0.3.5 没有时区设置；下一个版本会在设置里加上（Date & Time），虚拟机更新后就有。
+虚拟机有 4 GB 内存，可在 UTM 的设置里调大（Firefox 和 Agent 同时运行时 6 GB 更从容），磁盘随使用增长，最大 64 GB。虚拟机和安装好的系统一样会自动更新（[软件更新](docs/software-update.md)）。时钟跟随所在地：虚拟机联网后按 IP 地址自动设置时区，所以用 VPN 时时区会跟着 VPN 走（设置的 Date & Time 里可以关掉，或选一个时区）。0.3.5 的虚拟机显示 UTC，更新后仍是 UTC，在那里打开 Set automatically 即可。
 
 ### 从镜像安装 SlateOS
 
@@ -175,11 +175,11 @@ curl -fsSL https://raw.githubusercontent.com/BenchGrid-dev/slate/main/distro/rel
 1. 下载镜像的两个部分和对应的 `.sha256`，合并后校验（release 的单个文件不能超过 2 GiB，所以分成两部分）：
 
    ```sh
-   cat slateos-0.3.5-x86_64-linux.iso.part1 slateos-0.3.5-x86_64-linux.iso.part2 > slateos-0.3.5-x86_64-linux.iso
-   sha256sum -c slateos-0.3.5-x86_64-linux.iso.sha256    # macOS：shasum -a 256 -c
+   cat slateos-0.3.6-x86_64-linux.iso.part1 slateos-0.3.6-x86_64-linux.iso.part2 > slateos-0.3.6-x86_64-linux.iso
+   sha256sum -c slateos-0.3.6-x86_64-linux.iso.sha256    # macOS：shasum -a 256 -c
    ```
 
-   Windows 上：`copy /b slateos-0.3.5-x86_64-linux.iso.part1+slateos-0.3.5-x86_64-linux.iso.part2 slateos-0.3.5-x86_64-linux.iso`。ARM 版把 `x86_64` 换成 `aarch64` 即可。
+   Windows 上：`copy /b slateos-0.3.6-x86_64-linux.iso.part1+slateos-0.3.6-x86_64-linux.iso.part2 slateos-0.3.6-x86_64-linux.iso`。ARM 版把 `x86_64` 换成 `aarch64` 即可。
 2. 把镜像挂到虚拟机的光驱上，或写入 4 GB 以上的 U 盘。虚拟机需以 UEFI 方式启动，磁盘不小于 20 GB；发布前的测试使用 4 核、6 GB 内存和 32 GB 磁盘。
 3. 从镜像启动。桌面出现后会给出 **Try SlateOS** 和 **Install SlateOS** 两个选择；安装之前，电脑上的任何内容都不会被改动。
 4. 安装器的第一步是联网：列出附近的 Wi-Fi，输入密码即可加入；插网线或用手机 USB 共享网络也可以。随后依次询问磁盘、账户、Agent 如何连接模型、应用集合以及是否加密磁盘。镜像不含任何 Agent 程序，安装过程会下载 Claude Code 和 Codex。没有网络时仍可安装，但只有最小应用集合，并且在首次联网启动之前没有 Agent。

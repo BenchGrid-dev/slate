@@ -41,7 +41,7 @@ The central idea is simple: **an agent should have its own place on your desktop
 
 The repository contains both the Slate runtime and the SlateOS desktop configuration. You can start with the conversational shell or deploy the integrated desktop.
 
-> **Project status:** Pre-alpha · current version **0.3.5**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64) and installed on one PC so far. See [project status](#project-status) for current boundaries.
+> **Project status:** Pre-alpha · current version **0.3.6**. The core workflow runs end to end on the development system. Hardware and application compatibility are still being expanded; the live image installs SlateOS with a graphical installer, tested in virtual machines (x86_64 and aarch64) and installed on one PC so far. See [project status](#project-status) for current boundaries.
 
 ## A look around
 
@@ -135,8 +135,8 @@ Each release also carries SlateOS installed on a virtual disk: start it and the 
 
 | Your computer | Download | Start it with |
 | --- | --- | --- |
-| A Mac with Apple Silicon | `slateos-0.3.5-aarch64-utm.zip` | [UTM](https://mac.getutm.app/) 4 or later |
-| A PC with Linux and KVM (x86_64) | `slateos-0.3.5-x86_64.qcow2` | QEMU, or virt-manager with UEFI firmware |
+| A Mac with Apple Silicon | `slateos-0.3.6-aarch64-utm.zip` | [UTM](https://mac.getutm.app/) 4 or later |
+| A PC with Linux and KVM (x86_64) | `slateos-0.3.6-x86_64.qcow2` | QEMU, or virt-manager with UEFI firmware |
 
 One line in a terminal downloads the one for your computer from the latest release, checks it and, on a Mac, opens it in UTM:
 
@@ -149,8 +149,8 @@ Or by hand:
 1. Download it and its `.sha256`. Where the release has it in two parts (`.part1`, `.part2`: a release file may not be larger than 2 GiB), join them first, as for the image below:
 
    ```sh
-   cat slateos-0.3.5-aarch64-utm.zip.part1 slateos-0.3.5-aarch64-utm.zip.part2 > slateos-0.3.5-aarch64-utm.zip
-   shasum -a 256 -c slateos-0.3.5-aarch64-utm.zip.sha256    # Linux: sha256sum -c
+   cat slateos-0.3.6-aarch64-utm.zip.part1 slateos-0.3.6-aarch64-utm.zip.part2 > slateos-0.3.6-aarch64-utm.zip
+   shasum -a 256 -c slateos-0.3.6-aarch64-utm.zip.sha256    # Linux: sha256sum -c
    ```
 
 2. On a Mac, open the zip (Finder unpacks it) and double-click `SlateOS.utm`: UTM adds it to its list. Press its play button. On Linux, start the disk with UEFI firmware and a virtio display, for example:
@@ -159,14 +159,14 @@ Or by hand:
    qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 4G \
      -bios /usr/share/ovmf/OVMF.fd -vga none -device virtio-vga -display gtk \
      -device qemu-xhci -device usb-tablet -nic user,model=virtio-net-pci \
-     -drive file=slateos-0.3.5-x86_64.qcow2,if=virtio
+     -drive file=slateos-0.3.6-x86_64.qcow2,if=virtio
    ```
 
    (The firmware's path depends on the distribution: the `ovmf` or `edk2-ovmf` package.) In virt-manager: import an existing disk image, and before it starts choose UEFI under Overview, Firmware.
 
 Once it runs, the desktop is the user `slate`'s, whose password is `slate`: the lock screen, `sudo` and the download of the agent's program ask for it. Change it with `passwd` in a terminal. The welcome asks how the agent reaches a model (a Claude subscription, a ChatGPT subscription or an API key) and downloads the program that needs.
 
-The machine has 4 GB of memory, which UTM's settings for it can raise (Firefox and the agent at once run better with 6 GB), and a disk that grows up to 64 GB as it fills. The virtual machine updates itself like an installed system ([software update](docs/software-update.md)). Its clock shows UTC: SlateOS 0.3.5 has no setting for the time zone; the next release adds one (Settings, Date & Time), and the machine gets it with that update.
+The machine has 4 GB of memory, which UTM's settings for it can raise (Firefox and the agent at once run better with 6 GB), and a disk that grows up to 64 GB as it fills. The virtual machine updates itself like an installed system ([software update](docs/software-update.md)). Its clock follows where it is: once the machine is online, the time zone is set from its internet address, so a VPN moves it (Settings, Date & Time turns that off or chooses a zone). A machine of 0.3.5 shows UTC and keeps it after the update until Set automatically is turned on there.
 
 ### Install SlateOS from the image
 
@@ -175,11 +175,11 @@ Each [release](https://github.com/BenchGrid-dev/slate/releases/latest) carries a
 1. Download both parts of the image and its `.sha256`, then join the parts (a release file may not be larger than 2 GiB) and check the result:
 
    ```sh
-   cat slateos-0.3.5-x86_64-linux.iso.part1 slateos-0.3.5-x86_64-linux.iso.part2 > slateos-0.3.5-x86_64-linux.iso
-   sha256sum -c slateos-0.3.5-x86_64-linux.iso.sha256    # macOS: shasum -a 256 -c
+   cat slateos-0.3.6-x86_64-linux.iso.part1 slateos-0.3.6-x86_64-linux.iso.part2 > slateos-0.3.6-x86_64-linux.iso
+   sha256sum -c slateos-0.3.6-x86_64-linux.iso.sha256    # macOS: shasum -a 256 -c
    ```
 
-   On Windows: `copy /b slateos-0.3.5-x86_64-linux.iso.part1+slateos-0.3.5-x86_64-linux.iso.part2 slateos-0.3.5-x86_64-linux.iso`. For ARM, the same with `aarch64` in place of `x86_64`.
+   On Windows: `copy /b slateos-0.3.6-x86_64-linux.iso.part1+slateos-0.3.6-x86_64-linux.iso.part2 slateos-0.3.6-x86_64-linux.iso`. For ARM, the same with `aarch64` in place of `x86_64`.
 2. Give the image to a virtual machine as its CD/DVD drive, or write it to a USB stick of 4 GB or more. The virtual machine starts in UEFI mode and has a disk of at least 20 GB; the release test uses 4 cores, 6 GB of memory and a 32 GB disk.
 3. Start from it. The desktop comes up with **Try SlateOS** and **Install SlateOS**; nothing on the computer changes until you install.
 4. The installer starts with the internet: it lists the Wi-Fi networks in range and joins one with its password; a network cable or a phone that shares its connection over USB works as well. Then it asks for the disk, your account, how the agent reaches a model, the applications and whether to encrypt the disk. The image holds no agent program: the installation downloads Claude Code and Codex. Without the internet SlateOS can still be installed, with the minimal applications and without an agent until it first starts with a network.
